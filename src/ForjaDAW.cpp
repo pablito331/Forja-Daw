@@ -254,9 +254,23 @@ namespace
             // o DSP Forja entra na integração gradual dos plugins.
             (void) saturacao;
 
+            // Knobs nascem com o valor que já está no plugin, para o
+            // gráfico do EQ e a tira nunca contarem histórias diferentes.
+            if (eq != nullptr)
+            {
+                agudo->setValor (eq->hiGainValue.get());
+                medio->setValor ((eq->midGainValue1.get() + eq->midGainValue2.get()) * 0.5);
+                grave->setValor (eq->loGainValue.get());
+                corte->setValor (juce::jlimit (0.0, 1.0,
+                    ((double) eq->loFreqValue.get() - 20.0) / 380.0));
+            }
+            if (auto* vp = track.getVolumePlugin())
+                pan->setValor (vp->getPan());
+
             mute.setButtonText ("M");
             solo.setButtonText ("S");
             fase.setButtonText (u8 ("Ø"));
+            fase.setTooltip (u8 ("Inverter fase"));
             for (auto* b : { &mute, &solo, &fase })
             {
                 b->setClickingTogglesState (true);
@@ -265,8 +279,39 @@ namespace
             }
             mute.setToggleState (track.isMuted (false), juce::dontSendNotification);
             solo.setToggleState (track.isSolo (false), juce::dontSendNotification);
+            fase.setToggleState (eq != nullptr && eq->phaseInvert.get(),
+                                 juce::dontSendNotification);
             mute.onClick = [this] { track.setMute (mute.getToggleState()); };
             solo.onClick = [this] { track.setSolo (solo.getToggleState()); };
+            fase.onClick = [this]
+            {
+                if (eq != nullptr && track.pluginList.contains (eq))
+                    eq->phaseInvert = fase.getToggleState();
+                if (aoFase != nullptr)
+                    aoFase (fase.getToggleState());
+            };
+
+            // Armar e EQ gráfico visíveis na tira (no conceito não tinha;
+            // na nossa tem que ter). Sends continuam fora da tira.
+            armar.setButtonText (u8 ("● ARM"));
+            armar.setClickingTogglesState (true);
+            armar.setTooltip (u8 ("Armar para gravação"));
+            armar.setColour (juce::TextButton::buttonColourId, juce::Colour (0xff3a1512));
+            armar.setColour (juce::TextButton::buttonOnColourId, vermelho);
+            armar.setColour (juce::TextButton::textColourOffId, juce::Colour (0xffffb3a3));
+            armar.setColour (juce::TextButton::textColourOnId, juce::Colours::white);
+            armar.onClick = [this]
+            {
+                if (aoArmar != nullptr && ! aoArmar (armar.getToggleState()))
+                    armar.setToggleState (false, juce::dontSendNotification);
+            };
+            addAndMakeVisible (armar);
+
+            eqGrafico.setButtonText (u8 ("EQ ▸"));
+            eqGrafico.setTooltip (u8 ("Abrir o EQ em modo gráfico"));
+            estiloBotao (eqGrafico);
+            eqGrafico.onClick = [this] { if (aoEQ != nullptr) aoEQ(); };
+            addAndMakeVisible (eqGrafico);
 
             saida.setButtonText (u8 ("SAÍDA MAIN ▾"));
             saida.setColour (juce::TextButton::buttonColourId, juce::Colours::black);
@@ -282,6 +327,11 @@ namespace
         te::AudioTrack& getTrilha() { return track; }
         void setTocando (bool t) { tocando = t; }
         std::function<void()> aoRota;
+        std::function<void()> aoEQ;
+        std::function<bool (bool)> aoArmar;
+        std::function<void (bool)> aoFase;
+        void setArmadaVisual (bool a) { armar.setToggleState (a, juce::dontSendNotification); }
+        void setFaseVisual (bool f) { fase.setToggleState (f, juce::dontSendNotification); }
         // Modo compacto (gravar sem distração): só nome, M/S, fader e
         // medidor; os knobs recolhem.
         void setCompacta (bool c)
@@ -289,7 +339,8 @@ namespace
             compacta = c;
             for (auto* k : knobs)    k->setVisible (! c);
             for (auto* r : rotulos)  r->setVisible (! c);
-            fase.setVisible (! c);
+            // Armar e Ø ficam visíveis mesmo compacta: gravar pede os dois.
+            eqGrafico.setVisible (! c);
             saida.setVisible (! c);
             resized();
             repaint();
@@ -338,23 +389,23 @@ namespace
             if (! compacta)
                 for (int i = 0; i < knobs.size(); ++i)
                 {
-                    auto faixa = area.removeFromTop (28);
-                    knobs[i]->setBounds (faixa.removeFromTop (20).withSizeKeepingCentre (20, 20));
+                    auto faixa = area.removeFromTop (26);
+                    knobs[i]->setBounds (faixa.removeFromTop (18).withSizeKeepingCentre (18, 18));
                     rotulos[i]->setBounds (faixa);
                 }
             auto ms = area.removeFromTop (20);
+            auto terco = ms.getWidth() / 3;
+            mute.setBounds (ms.removeFromLeft (terco).reduced (1));
+            solo.setBounds (ms.removeFromLeft (terco).reduced (1));
+            fase.setBounds (ms.reduced (1));
+            auto linhaArm = area.removeFromTop (20);
             if (compacta)
-            {
-                mute.setBounds (ms.removeFromLeft (ms.getWidth() / 2).reduced (1));
-                solo.setBounds (ms.reduced (1));
-            }
+                armar.setBounds (linhaArm.reduced (1));
             else
             {
-                auto terco = ms.getWidth() / 3;
-                mute.setBounds (ms.removeFromLeft (terco).reduced (1));
-                solo.setBounds (ms.removeFromLeft (terco).reduced (1));
-                fase.setBounds (ms.reduced (1));
-                saida.setBounds (area.removeFromTop (16).reduced (1, 1));
+                armar.setBounds (linhaArm.removeFromLeft (linhaArm.getWidth() / 2).reduced (1));
+                eqGrafico.setBounds (linhaArm.reduced (1));
+                saida.setBounds (area.removeFromTop (16).reduced (1));
             }
             area.removeFromBottom (22);              // fita
             medidorArea = area.removeFromRight (7).reduced (0, 6);
@@ -380,7 +431,7 @@ namespace
              *grave = nullptr, *limiar = nullptr, *razao = nullptr,
              *saturacao = nullptr, *pan = nullptr;
         juce::OwnedArray<juce::Label> rotulos;
-        juce::TextButton mute, solo, fase, saida;
+        juce::TextButton mute, solo, fase, saida, armar, eqGrafico;
         FaderMesa fader;
         juce::Rectangle<int> medidorArea;
         bool tocando = false;
@@ -515,6 +566,18 @@ namespace
             nome.setText (track.getName(), juce::dontSendNotification);
             nome.setFont (juce::FontOptions (13.0f, juce::Font::bold));
             nome.setColour (juce::Label::textColourId, texto);
+            nome.setEditable (false, true, false);
+            nome.onEditorHide = [this]
+            {
+                auto novo = nome.getText().trim();
+                if (novo.isNotEmpty() && novo != track.getName())
+                {
+                    track.setName (novo.substring (0, 24));
+                    if (aoRenomear != nullptr)
+                        aoRenomear();
+                }
+                atualizarNome();
+            };
             addAndMakeVisible (nome);
 
             armar.setButtonText (u8 ("● ARMAR"));
@@ -534,6 +597,29 @@ namespace
 
             mute.setButtonText ("M");
             solo.setButtonText ("S");
+            fase.setButtonText (u8 ("Ø"));
+            fase.setTooltip (u8 ("Inverter fase"));
+            fase.setClickingTogglesState (true);
+            estiloBotao (fase);
+            for (auto* p : track.pluginList)
+                if (auto* eq = dynamic_cast<te::EqualiserPlugin*> (p))
+                {
+                    fase.setToggleState (eq->phaseInvert.get(),
+                                         juce::dontSendNotification);
+                    break;
+                }
+            fase.onClick = [this]
+            {
+                for (auto* p : track.pluginList)
+                    if (auto* eq = dynamic_cast<te::EqualiserPlugin*> (p))
+                    {
+                        eq->phaseInvert = fase.getToggleState();
+                        break;
+                    }
+                if (aoFase != nullptr)
+                    aoFase (fase.getToggleState());
+            };
+            addAndMakeVisible (fase);
             for (auto* b : { &mute, &solo })
             {
                 b->setClickingTogglesState (true);
@@ -582,6 +668,22 @@ namespace
         }
 
         std::function<bool (bool, int)> aoArmar;
+        std::function<void (bool)> aoFase;
+        void setArmadaVisual (bool a)
+        {
+            armar.setToggleState (a, juce::dontSendNotification);
+            repaint();
+        }
+        void setFaseVisual (bool f) { fase.setToggleState (f, juce::dontSendNotification); }
+        std::function<void()> aoRenomear;
+        void iniciarRenomear() { nome.showEditor(); }
+        void setEntrada (int indice)
+        {
+            entrada.setSelectedId (indice + 1, juce::dontSendNotification);
+            if (armar.getToggleState() && aoArmar != nullptr
+                && ! aoArmar (true, indice))
+                armar.setToggleState (false, juce::dontSendNotification);
+        }
         std::function<void()> aoFX;
         std::function<void()> aoRota;
         std::function<void()> aoSelecionar;
@@ -593,9 +695,9 @@ namespace
             else
                 carregarAudio (arq);
         }
-        void mouseDown (const juce::MouseEvent&) override
+        void mouseDown (const juce::MouseEvent& e) override
         {
-            if (aoSelecionar != nullptr)
+            if (! e.mods.isPopupMenu() && aoSelecionar != nullptr)
                 aoSelecionar();
         }
         std::function<void()> aoRemover;
@@ -624,11 +726,12 @@ namespace
             auto area = getLocalBounds().reduced (6, 4);
             area.removeFromLeft (14);
             auto linha1 = area.removeFromTop (24);
-            nome.setBounds (linha1.removeFromLeft (linha1.getWidth() - 160));
-            fx.setBounds (linha1.removeFromLeft (34).reduced (1));
-            rota.setBounds (linha1.removeFromLeft (42).reduced (1));
-            mute.setBounds (linha1.removeFromLeft (26).reduced (1));
-            solo.setBounds (linha1.removeFromLeft (26).reduced (1));
+            nome.setBounds (linha1.removeFromLeft (linha1.getWidth() - 164));
+            fx.setBounds (linha1.removeFromLeft (30).reduced (1));
+            rota.setBounds (linha1.removeFromLeft (38).reduced (1));
+            fase.setBounds (linha1.removeFromLeft (24).reduced (1));
+            mute.setBounds (linha1.removeFromLeft (24).reduced (1));
+            solo.setBounds (linha1.removeFromLeft (24).reduced (1));
             remover.setBounds (linha1.reduced (1));
             auto linha2 = area.removeFromTop (26);
             armar.setBounds (linha2.removeFromLeft (86).reduced (1));
@@ -745,7 +848,7 @@ namespace
         te::AudioTrack& track;
         int num;
         juce::Label nome;
-        juce::TextButton armar, mute, solo, arquivo, remover, fx, rota;
+        juce::TextButton armar, mute, solo, arquivo, remover, fx, rota, fase;
         juce::ComboBox entrada;
         std::unique_ptr<juce::FileChooser> seletor;
     };
@@ -1474,6 +1577,229 @@ namespace
         juce::TextButton fechar;
     };
 
+
+    //======================================================================
+    // EQ em modo gráfico: curva desenhada a partir do próprio
+    // EqualiserPlugin (getDBGainAtFrequency) e controles por banda
+    // (frequência, ganho, Q). São os mesmos parâmetros dos knobs da
+    // tira: mexer num lado aparece no outro.
+    class JanelaEQ : public juce::Component,
+                     private juce::Timer
+    {
+    public:
+        explicit JanelaEQ (te::AudioTrack& trilha) : track (trilha)
+        {
+            for (auto* plug : track.pluginList)
+                if (auto* e = dynamic_cast<te::EqualiserPlugin*> (plug))
+                { eq = e; break; }
+
+            titulo.setText (u8 ("EQ gráfico — ") + track.getName(),
+                            juce::dontSendNotification);
+            titulo.setFont (juce::FontOptions (16.0f, juce::Font::bold));
+            titulo.setColour (juce::Label::textColourId, texto);
+            addAndMakeVisible (titulo);
+            nota.setText (u8 ("Grave e agudo são prateleira (shelf); os dois médios "
+                              "são sino (peak). Os knobs da tira mexem nestas bandas."),
+                          juce::dontSendNotification);
+            nota.setColour (juce::Label::textColourId, apagado);
+            nota.setFont (juce::FontOptions (11.0f));
+            addAndMakeVisible (nota);
+            addAndMakeVisible (curva);
+
+            struct Def { const char* nome; };
+            const Def defs[] = { { "Grave" }, { "Médio 1" }, { "Médio 2" }, { "Agudo" } };
+            for (int i = 0; i < 4; ++i)
+            {
+                auto* b = new Banda();
+                b->nome.setText (u8 (defs[i].nome), juce::dontSendNotification);
+                b->nome.setFont (juce::FontOptions (12.0f, juce::Font::bold));
+                b->nome.setColour (juce::Label::textColourId, brasaClara);
+                addAndMakeVisible (b->nome);
+                preparar (b->freq, 20.0, 20000.0, " Hz");
+                b->freq.setSkewFactorFromMidPoint (1000.0);
+                preparar (b->ganho, -18.0, 18.0, " dB");
+                preparar (b->q, 0.1, 4.0, "");
+                b->q.setSkewFactorFromMidPoint (0.7);
+                for (auto* sl : { &b->freq, &b->ganho, &b->q })
+                {
+                    addAndMakeVisible (*sl);
+                    sl->onValueChange = [this, i] { aplicar (i); };
+                }
+                bandas.add (b);
+            }
+            fechar.setButtonText ("Fechar");
+            estiloBotao (fechar, true);
+            fechar.onClick = [this]
+            {
+                if (auto* dw = findParentComponentOfClass<juce::DialogWindow>())
+                    dw->exitModalState (0);
+                if (aoFechar != nullptr)
+                    aoFechar();
+            };
+            addAndMakeVisible (fechar);
+            atualizarSliders();
+            startTimer (250);
+            setSize (640, 520);
+        }
+
+        std::function<void()> aoFechar;
+        void paint (juce::Graphics& g) override { g.fillAll (ferro); }
+
+        void resized() override
+        {
+            auto area = getLocalBounds().reduced (12);
+            titulo.setBounds (area.removeFromTop (26));
+            nota.setBounds (area.removeFromTop (30));
+            curva.setBounds (area.removeFromTop (210).reduced (0, 4));
+            for (auto* b : bandas)
+            {
+                auto faixaBanda = area.removeFromTop (40).reduced (0, 3);
+                b->nome.setBounds (faixaBanda.removeFromLeft (86));
+                auto terco = faixaBanda.getWidth() / 3;
+                b->freq.setBounds (faixaBanda.removeFromLeft (terco).reduced (2, 0));
+                b->ganho.setBounds (faixaBanda.removeFromLeft (terco).reduced (2, 0));
+                b->q.setBounds (faixaBanda.reduced (2, 0));
+            }
+            fechar.setBounds (area.removeFromBottom (36)
+                                  .removeFromRight (110).reduced (2));
+        }
+
+    private:
+        struct Curva : public juce::Component
+        {
+            te::EqualiserPlugin* eq = nullptr;
+            void paint (juce::Graphics& g) override
+            {
+                auto area = getLocalBounds().toFloat().reduced (8.0f, 10.0f);
+                g.setColour (juce::Colour (0xff10131a));
+                g.fillRoundedRectangle (getLocalBounds().toFloat(), 6.0f);
+                g.setColour (linha);
+                g.drawRoundedRectangle (getLocalBounds().toFloat().reduced (0.5f), 6.0f, 1.0f);
+                auto xDe = [&area] (double freq)
+                {
+                    auto t = (std::log10 (freq) - std::log10 (20.0))
+                             / (std::log10 (20000.0) - std::log10 (20.0));
+                    return area.getX() + (float) t * area.getWidth();
+                };
+                auto yDe = [&area] (double db)
+                {
+                    auto t = (18.0 - juce::jlimit (-18.0, 18.0, db)) / 36.0;
+                    return area.getY() + (float) t * area.getHeight();
+                };
+                g.setFont (juce::FontOptions (9.0f));
+                for (double f : { 50.0, 100.0, 200.0, 500.0, 1000.0, 2000.0, 5000.0, 10000.0 })
+                {
+                    g.setColour (juce::Colour (0xff262d3a));
+                    g.drawVerticalLine ((int) xDe (f), area.getY(), area.getBottom());
+                    g.setColour (apagado);
+                    g.drawText (f >= 1000.0 ? juce::String (f / 1000.0, 0) + "k"
+                                            : juce::String ((int) f),
+                                (int) xDe (f) - 14, (int) area.getBottom() - 12, 28, 11,
+                                juce::Justification::centred);
+                }
+                for (double db : { -12.0, -6.0, 0.0, 6.0, 12.0 })
+                {
+                    g.setColour (db > -0.1 && db < 0.1 ? juce::Colour (0xff46536a)
+                                           : juce::Colour (0xff262d3a));
+                    g.drawHorizontalLine ((int) yDe (db), area.getX(), area.getRight());
+                    g.setColour (apagado);
+                    g.drawText (juce::String ((int) db), (int) area.getX() + 2,
+                                (int) yDe (db) - 12, 30, 11,
+                                juce::Justification::centredLeft);
+                }
+                if (eq == nullptr)
+                    return;
+                juce::Path caminho;
+                for (int px = 0; px <= (int) area.getWidth(); px += 3)
+                {
+                    auto t = (double) px / (double) area.getWidth();
+                    auto freq = std::pow (10.0, std::log10 (20.0)
+                        + t * (std::log10 (20000.0) - std::log10 (20.0)));
+                    auto db = (double) eq->getDBGainAtFrequency ((float) freq);
+                    auto ponto = juce::Point<float> (area.getX() + (float) px,
+                                                     yDe (db));
+                    if (px == 0) caminho.startNewSubPath (ponto);
+                    else         caminho.lineTo (ponto);
+                }
+                g.setColour (brasa.withAlpha (0.22f));
+                auto preenchido = caminho;
+                preenchido.lineTo (area.getRight(), yDe (0.0));
+                preenchido.lineTo (area.getX(), yDe (0.0));
+                preenchido.closeSubPath();
+                g.fillPath (preenchido);
+                g.setColour (brasa);
+                g.strokePath (caminho, juce::PathStrokeType (2.2f));
+            }
+        };
+
+        struct Banda : public juce::Component
+        {
+            juce::Label nome;
+            juce::Slider freq, ganho, q;
+        };
+
+        void preparar (juce::Slider& sl, double min, double max, const char* sufixo)
+        {
+            sl.setSliderStyle (juce::Slider::LinearHorizontal);
+            sl.setRange (min, max, 0.01);
+            sl.setTextBoxStyle (juce::Slider::TextBoxRight, false, 64, 20);
+            sl.setTextValueSuffix (sufixo);
+        }
+
+        void aplicar (int i)
+        {
+            if (eq == nullptr || ! track.pluginList.contains (eq))
+                return;
+            auto* b = bandas[i];
+            auto f = (float) b->freq.getValue();
+            auto g = (float) b->ganho.getValue();
+            auto q = (float) b->q.getValue();
+            if (i == 0)      { eq->setLowFreq (f);  eq->setLowGain (g);  eq->setLowQ (q); }
+            else if (i == 1) { eq->setMidFreq1 (f); eq->setMidGain1 (g); eq->setMidQ1 (q); }
+            else if (i == 2) { eq->setMidFreq2 (f); eq->setMidGain2 (g); eq->setMidQ2 (q); }
+            else             { eq->setHighFreq (f); eq->setHighGain (g); eq->setHighQ (q); }
+            curva.repaint();
+        }
+
+        void atualizarSliders()
+        {
+            curva.eq = eq;
+            if (eq == nullptr)
+                return;
+            const float freqs[]  = { eq->loFreqValue.get(), eq->midFreqValue1.get(),
+                                     eq->midFreqValue2.get(), eq->hiFreqValue.get() };
+            const float ganhos[] = { eq->loGainValue.get(), eq->midGainValue1.get(),
+                                     eq->midGainValue2.get(), eq->hiGainValue.get() };
+            const float qs[]     = { eq->loQValue.get(), eq->midQValue1.get(),
+                                     eq->midQValue2.get(), eq->hiQValue.get() };
+            for (int i = 0; i < 4; ++i)
+            {
+                bandas[i]->freq.setValue (freqs[i], juce::dontSendNotification);
+                bandas[i]->ganho.setValue (ganhos[i], juce::dontSendNotification);
+                bandas[i]->q.setValue (qs[i], juce::dontSendNotification);
+            }
+        }
+
+        void timerCallback() override
+        {
+            // Knob da tira mexido com o gráfico aberto aparece aqui.
+            bool arrastando = false;
+            for (auto* b : bandas)
+                arrastando = arrastando || b->freq.isMouseButtonDown()
+                             || b->ganho.isMouseButtonDown() || b->q.isMouseButtonDown();
+            if (! arrastando)
+                atualizarSliders();
+            curva.repaint();
+        }
+
+        te::AudioTrack& track;
+        te::EqualiserPlugin* eq = nullptr;
+        juce::Label titulo, nota;
+        Curva curva;
+        juce::OwnedArray<Banda> bandas;
+        juce::TextButton fechar;
+    };
+
     //======================================================================
     // Divisor arrastável entre a visão de trilhas e o mixer.
     class Divisor : public juce::Component
@@ -2131,11 +2457,215 @@ namespace
             opcoes.launchAsync();
         }
 
+        void mostrarEQ (te::AudioTrack& trilha)
+        {
+            auto* janela = new JanelaEQ (trilha);
+            janela->aoFechar = [this] { remontarTudo(); };
+            juce::DialogWindow::LaunchOptions opcoes;
+            opcoes.content.setOwned (janela);
+            opcoes.dialogTitle = u8 ("EQ gráfico da faixa");
+            opcoes.dialogBackgroundColour = ferro;
+            opcoes.escapeKeyTriggersCloseButton = true;
+            opcoes.useNativeTitleBar = true;
+            opcoes.resizable = true;
+            opcoes.launchAsync();
+        }
+
+        te::AuxSendPlugin* acharSend (te::AudioTrack& trilha, int bus)
+        {
+            for (auto* plug : trilha.pluginList)
+                if (auto* send = dynamic_cast<te::AuxSendPlugin*> (plug))
+                    if (send->getBusNumber() == bus)
+                        return send;
+            return nullptr;
+        }
+
+        bool faseInvertida (te::AudioTrack& trilha)
+        {
+            for (auto* plug : trilha.pluginList)
+                if (auto* eq = dynamic_cast<te::EqualiserPlugin*> (plug))
+                    return eq->phaseInvert.get();
+            return false;
+        }
+
+        // Clique direito na tira ou no cabeçalho: sends e entrada sem
+        // abrir janela, mais armar, fase, renomear e remover.
+        void mostrarMenuTrilha (int indice)
+        {
+            auto trilhas = te::getAudioTracks (*edit);
+            if (! juce::isPositiveAndBelow (indice, trilhas.size()))
+                return;
+            auto& trilha = *trilhas[indice];
+            juce::PopupMenu menu;
+            menu.addSectionHeader (trilha.getName());
+            menu.addItem (1, u8 ("Armar para gravação"), true,
+                          cabecalhos[indice]->estaArmada());
+            menu.addItem (2, u8 ("Inverter fase (Ø)"), true, faseInvertida (trilha));
+            menu.addSeparator();
+
+            juce::PopupMenu menuEntrada;
+            auto entradas = nomesEntradas();
+            if (entradas.isEmpty())
+                menuEntrada.addItem (100, u8 ("Sem entrada neste aparelho"), false);
+            for (int i = 0; i < entradas.size(); ++i)
+                menuEntrada.addItem (100 + i, entradas[i], true,
+                                     cabecalhos[indice]->getEntrada() == i);
+            menu.addSubMenu (u8 ("Entrada"), menuEntrada);
+
+            juce::PopupMenu menuSends;
+            auto barramentos = nomesBarramentos();
+            const double niveis[] = { -24.0, -18.0, -12.0, -6.0, 0.0, 6.0 };
+            for (int bus = 0; bus < barramentos.size(); ++bus)
+            {
+                auto* send = acharSend (trilha, bus);
+                juce::PopupMenu menuBus;
+                menuBus.addItem (200 + bus * 20, u8 ("Send ligado"), true,
+                                 send != nullptr);
+                menuBus.addSeparator();
+                for (int n = 0; n < 6; ++n)
+                    menuBus.addItem (201 + bus * 20 + n,
+                                     u8 ("Nível ") + juce::String (niveis[n], 0) + " dB",
+                                     true,
+                                     send != nullptr
+                                         && std::abs (send->getGainDb() - niveis[n]) < 0.6);
+                menuSends.addSubMenu (barramentos[bus]
+                                          + (send != nullptr ? u8 ("  ●") : ""),
+                                      menuBus);
+            }
+            menuSends.addSeparator();
+            menuSends.addItem (5, u8 ("Abrir roteamento…"));
+            menu.addSubMenu ("Sends", menuSends);
+
+            juce::PopupMenu menuSaida;
+            menuSaida.addItem (300, u8 ("Master"), false, true);
+            menuSaida.addItem (5, u8 ("Abrir roteamento…"));
+            menu.addSubMenu (u8 ("Saída"), menuSaida);
+
+            menu.addSeparator();
+            menu.addItem (7, u8 ("EQ gráfico…"));
+            menu.addItem (6, u8 ("FX da faixa…"));
+            menu.addItem (3, u8 ("Renomear…"));
+            menu.addItem (4, u8 ("Remover trilha"));
+
+            menu.showMenuAsync (juce::PopupMenu::Options(),
+                [this, indice, niveis] (int escolha)
+                {
+                    auto trilhasAgora = te::getAudioTracks (*edit);
+                    if (escolha == 0
+                        || ! juce::isPositiveAndBelow (indice, trilhasAgora.size()))
+                        return;
+                    auto& t = *trilhasAgora[indice];
+                    if (escolha == 1)
+                    {
+                        bool armar = ! cabecalhos[indice]->estaArmada();
+                        bool ok = armarTrilha (t, armar,
+                                               cabecalhos[indice]->getEntrada());
+                        cabecalhos[indice]->setArmadaVisual (armar && ok);
+                        tiras[indice]->setArmadaVisual (armar && ok);
+                    }
+                    else if (escolha == 2)
+                    {
+                        bool novo = ! faseInvertida (t);
+                        for (auto* plug : t.pluginList)
+                            if (auto* eq = dynamic_cast<te::EqualiserPlugin*> (plug))
+                            { eq->phaseInvert = novo; break; }
+                        cabecalhos[indice]->setFaseVisual (novo);
+                        tiras[indice]->setFaseVisual (novo);
+                    }
+                    else if (escolha == 3)
+                        cabecalhos[indice]->iniciarRenomear();
+                    else if (escolha == 4)
+                        removerTrilha (&t);
+                    else if (escolha == 5)
+                        mostrarRota (t);
+                    else if (escolha == 6)
+                        mostrarFX (t);
+                    else if (escolha == 7)
+                        mostrarEQ (t);
+                    else if (escolha >= 100 && escolha < 200)
+                    {
+                        cabecalhos[indice]->setEntrada (escolha - 100);
+                        tiras[indice]->setArmadaVisual (
+                            cabecalhos[indice]->estaArmada());
+                    }
+                    else if (escolha >= 200 && escolha < 300)
+                    {
+                        int bus = (escolha - 200) / 20;
+                        int resto = (escolha - 200) % 20;
+                        auto* send = acharSend (t, bus);
+                        if (resto == 0)
+                        {
+                            if (send != nullptr)
+                                send->deleteFromParent();
+                            else if (auto plug = edit->getPluginCache()
+                                         .createNewPlugin (
+                                             te::AuxSendPlugin::xmlTypeName, {}))
+                            {
+                                t.pluginList.insertPlugin (
+                                    *plug, indiceAntesDoVolume (t), nullptr);
+                                if (auto* novo = dynamic_cast<te::AuxSendPlugin*> (plug.get()))
+                                {
+                                    novo->busNumber = bus;
+                                    novo->setGainDb (-12.0f);
+                                }
+                            }
+                        }
+                        else
+                        {
+                            if (send == nullptr
+                                && (send = [&]() -> te::AuxSendPlugin*
+                                    {
+                                        if (auto plug = edit->getPluginCache()
+                                                .createNewPlugin (
+                                                    te::AuxSendPlugin::xmlTypeName, {}))
+                                        {
+                                            t.pluginList.insertPlugin (
+                                                *plug, indiceAntesDoVolume (t), nullptr);
+                                            auto* novo = dynamic_cast<te::AuxSendPlugin*> (plug.get());
+                                            if (novo != nullptr)
+                                                novo->busNumber = bus;
+                                            return novo;
+                                        }
+                                        return nullptr;
+                                    }()) == nullptr)
+                                return;
+                            send->setGainDb ((float) niveis[resto - 1]);
+                        }
+                        dizer (u8 ("Send atualizado: ") + t.getName()
+                               + " -> " + nomesBarramentos()[bus]);
+                    }
+                });
+        }
+
+        // Clique direito em qualquer ponto da tira/cabeçalho (inclusive
+        // sobre knobs e botões) abre o menu da trilha.
+        void mouseDown (const juce::MouseEvent& e) override
+        {
+            if (! e.mods.isPopupMenu())
+                return;
+            for (int i = 0; i < cabecalhos.size(); ++i)
+                if (e.eventComponent == cabecalhos[i]
+                    || cabecalhos[i]->isParentOf (e.eventComponent)
+                    || e.eventComponent == tiras[i]
+                    || tiras[i]->isParentOf (e.eventComponent))
+                {
+                    indiceSelecionada = i;
+                    mostrarMenuTrilha (i);
+                    return;
+                }
+        }
+
         void remontarTudo()
         {
             auto barramentos = nomesBarramentos();
             for (int i = 0; i < barramentos.size(); ++i)
                 edit->setAuxBusName (i, barramentos[i]);
+            // Remontar não pode desarmar visualmente quem estava armado
+            // nem esquecer a entrada escolhida.
+            std::map<uint64_t, std::pair<bool, int>> estadoArmar;
+            for (auto* cab : cabecalhos)
+                estadoArmar[cab->getTrilha().itemID.getRawID()] =
+                    { cab->estaArmada(), cab->getEntrada() };
             cabecalhos.clear();
             tiras.clear();
             master.reset();
@@ -2159,8 +2689,20 @@ namespace
                         cabecalhos[j]->repaint();
                     }
                 };
-                cabecalho->aoArmar = [this, cabecalho] (bool armar, int indice)
-                { return armarTrilha (cabecalho->getTrilha(), armar, indice); };
+                cabecalho->aoArmar = [this, i, cabecalho] (bool armar, int indice)
+                {
+                    bool ok = armarTrilha (cabecalho->getTrilha(), armar, indice);
+                    if (juce::isPositiveAndBelow (i, tiras.size()))
+                        tiras[i]->setArmadaVisual (armar && ok);
+                    return ok;
+                };
+                cabecalho->aoFase = [this, i] (bool fase)
+                {
+                    if (juce::isPositiveAndBelow (i, tiras.size()))
+                        tiras[i]->setFaseVisual (fase);
+                };
+                cabecalho->aoRenomear = [this] { remontarTudo(); };
+                cabecalho->addMouseListener (this, true);
                 cabecalho->aoRemover = [this, cabecalho]
                 { removerTrilha (&cabecalho->getTrilha()); };
                 cabecalho->aoFX = [this, cabecalho]
@@ -2177,7 +2719,30 @@ namespace
 
                 auto* tira = new TiraCanal (*trilhas[i], i + 1);
                 tira->aoRota = [this, tira] { mostrarRota (tira->getTrilha()); };
+                tira->aoEQ = [this, tira] { mostrarEQ (tira->getTrilha()); };
+                tira->aoArmar = [this, i, tira] (bool armar)
+                {
+                    int entrada = juce::isPositiveAndBelow (i, cabecalhos.size())
+                                      ? cabecalhos[i]->getEntrada() : 0;
+                    bool ok = armarTrilha (tira->getTrilha(), armar, entrada);
+                    if (juce::isPositiveAndBelow (i, cabecalhos.size()))
+                        cabecalhos[i]->setArmadaVisual (armar && ok);
+                    return ok;
+                };
+                tira->aoFase = [this, i] (bool fase)
+                {
+                    if (juce::isPositiveAndBelow (i, cabecalhos.size()))
+                        cabecalhos[i]->setFaseVisual (fase);
+                };
+                tira->addMouseListener (this, true);
                 tira->setCompacta (tirasCompactas);
+                auto estadoSalvo = estadoArmar.find (trilhas[i]->itemID.getRawID());
+                if (estadoSalvo != estadoArmar.end())
+                {
+                    cabecalho->setEntrada (estadoSalvo->second.second);
+                    cabecalho->setArmadaVisual (estadoSalvo->second.first);
+                    tira->setArmadaVisual (estadoSalvo->second.first);
+                }
                 tiras.add (tira);
                 mesaConteudo.addAndMakeVisible (tira);
             }
