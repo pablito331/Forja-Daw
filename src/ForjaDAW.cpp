@@ -66,8 +66,8 @@ namespace
             // Ponteiro branco: -135° a +135°.
             auto norm = (valor - minV) / (maxV - minV);
             auto ang = juce::degreesToRadians (-135.0 + norm * 270.0);
-            juce::Point<float> ponta { centro.x + std::sin (ang) * raio * 0.82f,
-                                       centro.y - std::cos (ang) * raio * 0.82f };
+            juce::Point<float> ponta { centro.x + (float) std::sin (ang) * raio * 0.82f,
+                                       centro.y - (float) std::cos (ang) * raio * 0.82f };
             g.setColour (juce::Colours::white);
             g.drawLine ({ centro, ponta }, 2.5f);
         }
