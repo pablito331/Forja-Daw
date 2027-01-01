@@ -496,8 +496,10 @@ namespace
             armar.setColour (juce::TextButton::textColourOnId, juce::Colours::white);
             armar.onClick = [this]
             {
-                if (aoArmar != nullptr)
-                    aoArmar (armar.getToggleState(), entrada.getSelectedId() - 1);
+                if (aoArmar != nullptr
+                    && ! aoArmar (armar.getToggleState(), entrada.getSelectedId() - 1))
+                    armar.setToggleState (false, juce::dontSendNotification);
+                repaint();
             };
             addAndMakeVisible (armar);
 
@@ -522,8 +524,9 @@ namespace
             entrada.setColour (juce::ComboBox::textColourId, texto);
             entrada.onChange = [this]
             {
-                if (armar.getToggleState() && aoArmar != nullptr)
-                    aoArmar (true, entrada.getSelectedId() - 1);
+                if (armar.getToggleState() && aoArmar != nullptr
+                    && ! aoArmar (true, entrada.getSelectedId() - 1))
+                    armar.setToggleState (false, juce::dontSendNotification);
             };
             addAndMakeVisible (entrada);
 
@@ -538,7 +541,21 @@ namespace
             addAndMakeVisible (remover);
         }
 
-        std::function<void (bool, int)> aoArmar;
+        std::function<bool (bool, int)> aoArmar;
+        std::function<void()> aoSelecionar;
+        bool selecionada = false;
+        void importarArquivo (const juce::File& arq)
+        {
+            if (arq.hasFileExtension ("mid;midi"))
+                carregarMidi (arq);
+            else
+                carregarAudio (arq);
+        }
+        void mouseDown (const juce::MouseEvent&) override
+        {
+            if (aoSelecionar != nullptr)
+                aoSelecionar();
+        }
         std::function<void()> aoRemover;
         std::function<void (const juce::String&)> aoCarregarClipe;
         te::AudioTrack& getTrilha() { return track; }
@@ -551,7 +568,8 @@ namespace
             auto area = getLocalBounds();
             g.setColour (armar.getToggleState() ? juce::Colour (0xff2b1a17) : ferroClaro);
             g.fillRoundedRectangle (area.toFloat(), 6.0f);
-            g.setColour (armar.getToggleState() ? vermelho : linha);
+            g.setColour (armar.getToggleState() ? vermelho
+                         : selecionada ? brasa : linha);
             g.drawRoundedRectangle (area.toFloat().reduced (0.5f), 6.0f, 1.0f);
             g.setColour (brasaClara);
             g.setFont (juce::FontOptions (8.5f, juce::Font::bold));
@@ -862,9 +880,236 @@ namespace
         std::map<juce::String, std::vector<float>> cachePicos;
     };
 
+
+    //======================================================================
+    // Configurações de áudio e MIDI: driver, interface, taxa, buffer,
+    // entradas MIDI liga/desliga e saídas MIDI listadas.
+    class TelaConfiguracoes : public juce::Component
+    {
+    public:
+        std::function<void()> aoAplicar;
+
+        explicit TelaConfiguracoes (te::Engine& motor) : engine (motor)
+        {
+            setSize (560, 560);
+            auto& adm = engine.getDeviceManager().deviceManager;
+            auto setup = adm.getAudioDeviceSetup();
+
+            auto rotulo = [this] (juce::Label& l, const char* textoRotulo)
+            {
+                l.setText (u8 (textoRotulo), juce::dontSendNotification);
+                l.setColour (juce::Label::textColourId, apagado);
+                l.setFont (juce::FontOptions (12.0f, juce::Font::bold));
+                addAndMakeVisible (l);
+            };
+            rotulo (rotTipo, "Driver de áudio");
+            rotulo (rotEntrada, "Interface de entrada");
+            rotulo (rotSaida, "Interface de saída");
+            rotulo (rotTaxa, "Taxa de amostragem");
+            rotulo (rotBuffer, "Tamanho do buffer");
+            rotulo (rotMidiIn, "Entradas MIDI");
+            rotulo (rotMidiOut, "Saídas MIDI");
+
+            for (auto* tipo : adm.getAvailableDeviceTypes())
+                tipoCombo.addItem (tipo->getTypeName(),
+                                   tipoCombo.getNumItems() + 1);
+            selecionarTexto (tipoCombo, adm.getCurrentAudioDeviceType());
+            tipoCombo.onChange = [this] { preencherInterfaces(); };
+            addAndMakeVisible (tipoCombo);
+
+            for (auto* combo : { &entradaCombo, &saidaCombo, &taxaCombo, &bufferCombo })
+            {
+                combo->setColour (juce::ComboBox::backgroundColourId,
+                                  juce::Colour (0xff232833));
+                combo->setColour (juce::ComboBox::textColourId, texto);
+                addAndMakeVisible (*combo);
+            }
+            tipoCombo.setColour (juce::ComboBox::backgroundColourId,
+                                 juce::Colour (0xff232833));
+            tipoCombo.setColour (juce::ComboBox::textColourId, texto);
+            preencherInterfaces();
+            selecionarTexto (entradaCombo, setup.inputDeviceName);
+            selecionarTexto (saidaCombo, setup.outputDeviceName);
+            preencherTaxasBuffers (setup.sampleRate, setup.bufferSize);
+
+            auto& dm = engine.getDeviceManager();
+            for (auto& midi : dm.getMidiInDevices())
+                if (midi != nullptr)
+                {
+                    auto* b = new juce::ToggleButton (midi->getName());
+                    b->setToggleState (midi->isEnabled(), juce::dontSendNotification);
+                    b->setColour (juce::ToggleButton::textColourId, texto);
+                    auto disp = midi;
+                    b->onClick = [disp, b] { disp->setEnabled (b->getToggleState()); };
+                    midiIns.add (b);
+                    addAndMakeVisible (b);
+                }
+            if (midiIns.isEmpty())
+            {
+                auto* b = new juce::ToggleButton (u8 ("Nenhuma entrada MIDI encontrada"));
+                b->setEnabled (false);
+                b->setColour (juce::ToggleButton::textColourId, apagado);
+                midiIns.add (b);
+                addAndMakeVisible (b);
+            }
+            for (int i = 0; i < dm.getNumMidiOutDevices(); ++i)
+                if (auto* saida = dm.getMidiOutDevice (i))
+                {
+                    auto* b = new juce::ToggleButton (saida->getName());
+                    b->setToggleState (saida->isEnabled(), juce::dontSendNotification);
+                    b->setColour (juce::ToggleButton::textColourId, texto);
+                    b->onClick = [saida, b] { saida->setEnabled (b->getToggleState()); };
+                    midiOuts.add (b);
+                    addAndMakeVisible (b);
+                }
+            if (midiOuts.isEmpty())
+            {
+                auto* b = new juce::ToggleButton (u8 ("Nenhuma saída MIDI encontrada"));
+                b->setEnabled (false);
+                b->setColour (juce::ToggleButton::textColourId, apagado);
+                midiOuts.add (b);
+                addAndMakeVisible (b);
+            }
+
+            aplicar.setButtonText ("Aplicar");
+            estiloBotao (aplicar, true);
+            aplicar.onClick = [this] { aplicarConfiguracao(); };
+            addAndMakeVisible (aplicar);
+            mensagem.setColour (juce::Label::textColourId, brasaClara);
+            addAndMakeVisible (mensagem);
+        }
+
+        void paint (juce::Graphics& g) override { g.fillAll (ferro); }
+
+        void resized() override
+        {
+            auto area = getLocalBounds().reduced (16);
+            auto linhaCombo = [&area] (juce::Label& r, juce::ComboBox& c)
+            {
+                r.setBounds (area.removeFromTop (18));
+                c.setBounds (area.removeFromTop (30).reduced (0, 2));
+                area.removeFromTop (6);
+            };
+            linhaCombo (rotTipo, tipoCombo);
+            linhaCombo (rotEntrada, entradaCombo);
+            linhaCombo (rotSaida, saidaCombo);
+            auto metade = area.removeFromTop (54);
+            auto esq = metade.removeFromLeft (metade.getWidth() / 2);
+            rotTaxa.setBounds (esq.removeFromTop (18));
+            taxaCombo.setBounds (esq.reduced (0, 2));
+            rotBuffer.setBounds (metade.removeFromTop (18));
+            bufferCombo.setBounds (metade.reduced (0, 2));
+            rotMidiIn.setBounds (area.removeFromTop (18));
+            for (auto* b : midiIns)
+                b->setBounds (area.removeFromTop (24));
+            area.removeFromTop (6);
+            rotMidiOut.setBounds (area.removeFromTop (18));
+            for (auto* b : midiOuts)
+                b->setBounds (area.removeFromTop (24));
+            auto rodape = area.removeFromBottom (40);
+            aplicar.setBounds (rodape.removeFromRight (120).reduced (2));
+            mensagem.setBounds (rodape);
+        }
+
+    private:
+        static void selecionarTexto (juce::ComboBox& combo, const juce::String& valor)
+        {
+            for (int i = 0; i < combo.getNumItems(); ++i)
+                if (combo.getItemText (i) == valor)
+                {
+                    combo.setSelectedItemIndex (i, juce::dontSendNotification);
+                    return;
+                }
+            if (combo.getNumItems() > 0)
+                combo.setSelectedItemIndex (0, juce::dontSendNotification);
+        }
+
+        juce::AudioIODeviceType* tipoAtual()
+        {
+            auto& adm = engine.getDeviceManager().deviceManager;
+            for (auto* tipo : adm.getAvailableDeviceTypes())
+                if (tipo->getTypeName() == tipoCombo.getText())
+                    return tipo;
+            return nullptr;
+        }
+
+        void preencherInterfaces()
+        {
+            entradaCombo.clear (juce::dontSendNotification);
+            saidaCombo.clear (juce::dontSendNotification);
+            if (auto* tipo = tipoAtual())
+            {
+                tipo->scanForDevices();
+                entradaCombo.addItemList (tipo->getDeviceNames (true), 1);
+                saidaCombo.addItemList (tipo->getDeviceNames (false), 1);
+            }
+            if (entradaCombo.getNumItems() > 0)
+                entradaCombo.setSelectedItemIndex (0, juce::dontSendNotification);
+            if (saidaCombo.getNumItems() > 0)
+                saidaCombo.setSelectedItemIndex (0, juce::dontSendNotification);
+            auto setup = engine.getDeviceManager().deviceManager.getAudioDeviceSetup();
+            preencherTaxasBuffers (setup.sampleRate, setup.bufferSize);
+        }
+
+        void preencherTaxasBuffers (double taxaAtual, int bufferAtual)
+        {
+            taxaCombo.clear (juce::dontSendNotification);
+            bufferCombo.clear (juce::dontSendNotification);
+            juce::Array<double> taxas { 44100.0, 48000.0, 88200.0, 96000.0 };
+            juce::Array<int> buffers { 64, 128, 256, 512, 1024, 2048 };
+            if (auto* disp = engine.getDeviceManager().deviceManager.getCurrentAudioDevice())
+            {
+                auto disponiveis = disp->getAvailableSampleRates();
+                if (! disponiveis.isEmpty())
+                    taxas = disponiveis;
+                auto tamanhos = disp->getAvailableBufferSizes();
+                if (! tamanhos.isEmpty())
+                    buffers = tamanhos;
+            }
+            for (auto taxa : taxas)
+                taxaCombo.addItem (juce::String ((int) taxa) + " Hz",
+                                   taxaCombo.getNumItems() + 1);
+            for (auto buffer : buffers)
+                bufferCombo.addItem (juce::String (buffer),
+                                     bufferCombo.getNumItems() + 1);
+            selecionarTexto (taxaCombo, juce::String ((int) taxaAtual) + " Hz");
+            selecionarTexto (bufferCombo, juce::String (bufferAtual));
+        }
+
+        void aplicarConfiguracao()
+        {
+            auto& adm = engine.getDeviceManager().deviceManager;
+            if (tipoCombo.getText().isNotEmpty()
+                && tipoCombo.getText() != adm.getCurrentAudioDeviceType())
+                adm.setCurrentAudioDeviceType (tipoCombo.getText(), true);
+            auto setup = adm.getAudioDeviceSetup();
+            setup.inputDeviceName = entradaCombo.getText();
+            setup.outputDeviceName = saidaCombo.getText();
+            setup.sampleRate = taxaCombo.getText().getDoubleValue();
+            setup.bufferSize = bufferCombo.getText().getIntValue();
+            setup.useDefaultInputChannels = true;
+            setup.useDefaultOutputChannels = true;
+            auto erro = adm.setAudioDeviceSetup (setup, true);
+            engine.getDeviceManager().saveSettings();
+            mensagem.setText (erro.isEmpty() ? u8 ("Aplicado.")
+                                             : u8 ("Erro: ") + erro,
+                              juce::dontSendNotification);
+            if (aoAplicar != nullptr)
+                aoAplicar();
+        }
+
+        te::Engine& engine;
+        juce::Label rotTipo, rotEntrada, rotSaida, rotTaxa, rotBuffer;
+        juce::Label rotMidiIn, rotMidiOut, mensagem;
+        juce::ComboBox tipoCombo, entradaCombo, saidaCombo, taxaCombo, bufferCombo;
+        juce::OwnedArray<juce::ToggleButton> midiIns, midiOuts;
+        juce::TextButton aplicar;
+    };
+
     //======================================================================
     // Tela de trabalho: transporte, timeline, mesa.
     class TelaTrabalho : public juce::Component,
+                         public juce::MenuBarModel,
                          private juce::Timer
     {
     public:
@@ -884,6 +1129,8 @@ namespace
             titulo.setFont (juce::FontOptions (16.0f, juce::Font::bold));
             titulo.setColour (juce::Label::textColourId, texto);
             addAndMakeVisible (titulo);
+            barraMenus.setModel (this);
+            addAndMakeVisible (barraMenus);
 
             // Transporte completo.
             inicio.setButtonText (u8 ("⏮"));
@@ -983,8 +1230,23 @@ namespace
                 addAndMakeVisible (*b);
             }
             adicionar.onClick = [this] { adicionarTrilha(); };
-            salvar.onClick = [this] { salvarProjeto(); };
+            salvar.onClick = [this] { salvarProjeto (false); };
             abrir.onClick  = [this] { abrirProjeto(); };
+
+            menuArquivo.setButtonText ("Arquivo");
+            configAudio.setButtonText (u8 ("Áudio/MIDI…"));
+            for (auto* b : { &menuArquivo, &configAudio })
+            {
+                estiloBotao (*b);
+                addAndMakeVisible (*b);
+            }
+            menuArquivo.onClick = [this] { mostrarMenuArquivo(); };
+            configAudio.onClick = [this] { mostrarConfiguracoes(); };
+            dispositivo.setColour (juce::Label::textColourId, apagado);
+            dispositivo.setFont (juce::FontOptions (11.0f));
+            dispositivo.setJustificationType (juce::Justification::centredRight);
+            addAndMakeVisible (dispositivo);
+            atualizarDispositivo();
             desfazer.onClick = [this] { edit->getUndoManager().undo(); remontarTudo(); };
             refazer.onClick  = [this] { edit->getUndoManager().redo(); remontarTudo(); };
 
@@ -1003,6 +1265,108 @@ namespace
             remontarTudo();
             setWantsKeyboardFocus (true);
             startTimerHz (15);
+        }
+
+        std::function<void()> aoVoltarInicio;
+
+        // Barra de menus estilo DAW, chamando as mesmas ações dos botões.
+        juce::StringArray getMenuBarNames() override
+        {
+            return { "Arquivo", "Editar", "Exibir",
+                     u8 ("Configurações"), "Ajuda" };
+        }
+
+        juce::PopupMenu getMenuForIndex (int indice, const juce::String&) override
+        {
+            juce::PopupMenu menu;
+            switch (indice)
+            {
+                case 0:
+                    menu.addItem (1, "Novo projeto");
+                    menu.addItem (2, "Abrir projeto…");
+                    menu.addItem (3, "Salvar");
+                    menu.addItem (4, "Salvar como…");
+                    menu.addSeparator();
+                    menu.addItem (5, u8 ("Importar áudio/MIDI…"));
+                    menu.addSeparator();
+                    menu.addItem (6, u8 ("Exportar mixagem (WAV)…"));
+                    menu.addItem (7, u8 ("Exportar MIDI…"));
+                    break;
+                case 1:
+                    menu.addItem (11, "Desfazer");
+                    menu.addItem (12, "Refazer");
+                    menu.addSeparator();
+                    menu.addItem (13, "Adicionar trilha");
+                    menu.addItem (14, "Remover trilha selecionada",
+                                  ! cabecalhos.isEmpty());
+                    break;
+                case 2:
+                    menu.addItem (21, "Mixer", true, mostrarMixer);
+                    menu.addItem (22, "Linha do tempo", true, mostrarTimeline);
+                    menu.addSeparator();
+                    menu.addItem (23, "Tela inicial");
+                    break;
+                case 3:
+                    menu.addItem (31, u8 ("Áudio…"));
+                    menu.addItem (32, "MIDI…");
+                    break;
+                case 4:
+                    menu.addItem (41, "Sobre a Forja DAW");
+                    break;
+                default:
+                    break;
+            }
+            return menu;
+        }
+
+        void menuItemSelected (int id, int) override
+        {
+            switch (id)
+            {
+                case 1: novoProjeto(); break;
+                case 2: abrirProjeto(); break;
+                case 3: salvarProjeto (false); break;
+                case 4: salvarProjeto (true); break;
+                case 5: importarArquivo(); break;
+                case 6: exportar (false); break;
+                case 7: exportar (true); break;
+                case 11: edit->getUndoManager().undo(); remontarTudo(); break;
+                case 12: edit->getUndoManager().redo(); remontarTudo(); break;
+                case 13: adicionarTrilha(); break;
+                case 14:
+                    if (indiceSelecionada >= 0 && indiceSelecionada < cabecalhos.size())
+                        removerTrilha (&cabecalhos[indiceSelecionada]->getTrilha());
+                    else if (! cabecalhos.isEmpty())
+                        removerTrilha (&cabecalhos.getLast()->getTrilha());
+                    break;
+                case 21:
+                    mostrarMixer = ! mostrarMixer;
+                    menuItemsChanged();
+                    resized();
+                    break;
+                case 22:
+                    mostrarTimeline = ! mostrarTimeline;
+                    menuItemsChanged();
+                    resized();
+                    break;
+                case 23:
+                    if (aoVoltarInicio != nullptr)
+                        aoVoltarInicio();
+                    break;
+                case 31:
+                case 32:
+                    mostrarConfiguracoes();
+                    break;
+                case 41:
+                    juce::AlertWindow::showMessageBoxAsync (
+                        juce::MessageBoxIconType::InfoIcon,
+                        "Forja DAW",
+                        u8 ("DAW aberta, leve e funcional, feita para o culto.\n"
+                            "Toda honra pertence ao Senhor."));
+                    break;
+                default:
+                    break;
+            }
         }
 
         void paint (juce::Graphics& g) override { g.fillAll (ferro); }
@@ -1070,9 +1434,13 @@ namespace
 
         void resized() override
         {
-            auto area = getLocalBounds().reduced (10);
+            auto area = getLocalBounds();
+            barraMenus.setBounds (area.removeFromTop (26));
+            area = area.reduced (10, 4);
             auto cab = area.removeFromTop (30);
-            titulo.setBounds (cab.removeFromLeft (340));
+            menuArquivo.setBounds (cab.removeFromLeft (86).reduced (2));
+            configAudio.setBounds (cab.removeFromLeft (104).reduced (2));
+            titulo.setBounds (cab.removeFromLeft (300));
             posicao.setBounds (cab);
 
             auto transporte = area.removeFromTop (44);
@@ -1097,10 +1465,18 @@ namespace
             adicionar.setBounds (rodape.removeFromLeft (170).reduced (3));
             salvar.setBounds (rodape.removeFromLeft (140).reduced (3));
             abrir.setBounds  (rodape.removeFromLeft (140).reduced (3));
+            dispositivo.setBounds (rodape.removeFromRight (360).reduced (3));
             estado.setBounds (rodape);
 
             // Mixer embaixo com altura de mesa de verdade; timeline rola.
-            auto alturaMesa = juce::jlimit (470, 560, area.getHeight() * 58 / 100);
+            // Exibir pode ocultar mixer e/ou linha do tempo.
+            trilhasViewport.setVisible (mostrarTimeline);
+            mesaViewport.setVisible (mostrarMixer);
+            if (master != nullptr)
+                master->setVisible (mostrarMixer);
+            auto alturaMesa = ! mostrarMixer ? 0
+                : ! mostrarTimeline ? area.getHeight()
+                : juce::jlimit (470, 560, area.getHeight() * 58 / 100);
             auto mesaArea = area.removeFromBottom (alturaMesa);
             auto trilhasArea = area;
 
@@ -1138,19 +1514,28 @@ namespace
             estado.setText (msg, juce::dontSendNotification);
         }
 
-        // Liga as entradas de áudio do sistema para poder armar/gravar.
+        // Liga as entradas de áudio e MIDI do sistema para armar/gravar.
         void prepararEntradas()
         {
             auto& dm = engine.getDeviceManager();
+            dm.rescanWaveDeviceList();
+            dm.rescanMidiDeviceList();
             for (int i = 0; i < dm.getNumWaveInDevices(); ++i)
                 if (auto* wip = dm.getWaveInDevice (i))
                 {
                     wip->setMonitorMode (te::InputDevice::MonitorMode::automatic);
                     wip->setEnabled (true);
                 }
+            for (auto& midi : dm.getMidiInDevices())
+                if (midi != nullptr)
+                {
+                    midi->setMonitorMode (te::InputDevice::MonitorMode::automatic);
+                    midi->setEnabled (true);
+                }
             edit->getTransport().ensureContextAllocated();
         }
 
+        // Entradas do cabeçalho: áudio primeiro, depois MIDI com prefixo.
         juce::StringArray nomesEntradas()
         {
             juce::StringArray nomes;
@@ -1158,34 +1543,57 @@ namespace
             for (int i = 0; i < dm.getNumWaveInDevices(); ++i)
                 if (auto* wip = dm.getWaveInDevice (i))
                     nomes.add (wip->getName());
+            for (auto& midi : dm.getMidiInDevices())
+                if (midi != nullptr && midi->isEnabled())
+                    nomes.add ("MIDI: " + midi->getName());
             return nomes;
         }
 
-        // Instância de entrada de áudio pelo índice escolhido no cabeçalho.
+        // Instância de entrada (áudio ou MIDI) pelo nome escolhido.
         te::InputDeviceInstance* instanciaEntrada (int indice)
         {
-            edit->getTransport().ensureContextAllocated();
-            juce::Array<te::InputDeviceInstance*> ondas;
-            for (auto* instancia : edit->getAllInputDevices())
-                if (instancia->getInputDevice().getDeviceType()
-                        == te::InputDevice::waveDevice)
-                    ondas.add (instancia);
-            if (ondas.isEmpty())
+            auto nomes = nomesEntradas();
+            if (nomes.isEmpty())
                 return nullptr;
-            return ondas[juce::jlimit (0, ondas.size() - 1, indice)];
+            auto nome = nomes[juce::jlimit (0, nomes.size() - 1, indice)];
+            bool midi = nome.startsWith ("MIDI: ");
+            if (midi)
+                nome = nome.substring (6);
+            edit->getTransport().ensureContextAllocated();
+            for (auto* instancia : edit->getAllInputDevices())
+            {
+                auto& disp = instancia->getInputDevice();
+                bool ehMidi = disp.getDeviceType() != te::InputDevice::waveDevice;
+                if (ehMidi == midi && disp.getName() == nome)
+                    return instancia;
+            }
+            return nullptr;
         }
 
-        void armarTrilha (te::AudioTrack& trilha, bool armar, int indiceEntrada)
+        bool armarTrilha (te::AudioTrack& trilha, bool armar, int indiceEntrada)
         {
             auto* instancia = instanciaEntrada (indiceEntrada);
             if (instancia == nullptr)
             {
-                dizer (u8 ("Nenhuma entrada de áudio encontrada neste aparelho. "
-                           "Confere a interface/microfone e tenta de novo."));
-                return;
+                dizer (u8 ("Nenhuma entrada encontrada neste aparelho. "
+                           "Confere a interface/controlador em Áudio/MIDI…"));
+                return false;
             }
             if (armar)
             {
+                // MIDI sem instrumento fica mudo: entra o sintetizador interno.
+                if (instancia->getInputDevice().getDeviceType()
+                        != te::InputDevice::waveDevice)
+                {
+                    bool temInstrumento = false;
+                    for (auto* plug : trilha.pluginList)
+                        if (plug->isSynth())
+                            temInstrumento = true;
+                    if (! temInstrumento)
+                        if (auto plug = edit->getPluginCache().createNewPlugin (
+                                te::FourOscPlugin::xmlTypeName, {}))
+                            trilha.pluginList.insertPlugin (*plug, 0, nullptr);
+                }
                 [[ maybe_unused ]] auto resultado = instancia->setTarget (
                     trilha.itemID, true, &edit->getUndoManager(), 0);
                 instancia->setRecordingEnabled (trilha.itemID, true);
@@ -1198,6 +1606,7 @@ namespace
                 dizer (u8 ("Trilha desarmada: ") + trilha.getName());
             }
             repaint();
+            return true;
         }
 
         bool algumaArmada()
@@ -1219,11 +1628,6 @@ namespace
             if (! algumaArmada())
             {
                 dizer (u8 ("Arma uma trilha primeiro (botão ● ARMAR no cabeçalho dela)."));
-                return;
-            }
-            if (instanciaEntrada (0) == nullptr)
-            {
-                dizer (u8 ("Nenhuma entrada de áudio encontrada neste aparelho."));
                 return;
             }
             t.record (false);
@@ -1259,8 +1663,18 @@ namespace
             for (int i = 0; i < trilhas.size(); ++i)
             {
                 auto* cabecalho = new CabecalhoTrilha (*trilhas[i], i + 1, entradas);
+                cabecalho->selecionada = (i == indiceSelecionada);
+                cabecalho->aoSelecionar = [this, i]
+                {
+                    indiceSelecionada = i;
+                    for (int j = 0; j < cabecalhos.size(); ++j)
+                    {
+                        cabecalhos[j]->selecionada = (j == i);
+                        cabecalhos[j]->repaint();
+                    }
+                };
                 cabecalho->aoArmar = [this, cabecalho] (bool armar, int indice)
-                { armarTrilha (cabecalho->getTrilha(), armar, indice); };
+                { return armarTrilha (cabecalho->getTrilha(), armar, indice); };
                 cabecalho->aoRemover = [this, cabecalho]
                 { removerTrilha (&cabecalho->getTrilha()); };
                 cabecalho->aoCarregarClipe = [this] (const juce::String& nome)
@@ -1317,6 +1731,7 @@ namespace
                              juce::dontSendNotification);
             gravar.setButtonText (t.isRecording() ? u8 ("● Gravando…")
                                                   : u8 ("● Gravar"));
+            atualizarDispositivo();
             for (auto* tira : tiras)
                 tira->setTocando (t.isPlaying());
             if (master != nullptr)
@@ -1325,8 +1740,185 @@ namespace
                 linhaTempo->repaint();
         }
 
-        void salvarProjeto()
+
+        void atualizarDispositivo()
         {
+            auto& adm = engine.getDeviceManager().deviceManager;
+            auto textoDisp = adm.getCurrentAudioDeviceType();
+            if (auto* disp = adm.getCurrentAudioDevice())
+                textoDisp += " · " + disp->getName()
+                           + " · " + juce::String ((int) disp->getCurrentSampleRate())
+                           + " Hz · buffer "
+                           + juce::String (disp->getCurrentBufferSizeSamples());
+            else
+                textoDisp = u8 ("Sem dispositivo de áudio");
+            if (dispositivo.getText() != textoDisp)
+                dispositivo.setText (textoDisp, juce::dontSendNotification);
+        }
+
+        void mostrarMenuArquivo()
+        {
+            juce::PopupMenu menu;
+            menu.addItem (1, "Novo projeto");
+            menu.addItem (2, "Abrir projeto…");
+            menu.addItem (3, "Salvar");
+            menu.addItem (4, "Salvar como…");
+            menu.addSeparator();
+            menu.addItem (5, u8 ("Importar áudio/MIDI…"));
+            menu.addSeparator();
+            menu.addItem (6, u8 ("Exportar mixagem (WAV)…"));
+            menu.addItem (7, u8 ("Exportar MIDI…"));
+            menu.showMenuAsync (juce::PopupMenu::Options()
+                                    .withTargetComponent (&menuArquivo),
+                [this] (int escolha)
+                {
+                    switch (escolha)
+                    {
+                        case 1: novoProjeto(); break;
+                        case 2: abrirProjeto(); break;
+                        case 3: salvarProjeto (false); break;
+                        case 4: salvarProjeto (true); break;
+                        case 5: importarArquivo(); break;
+                        case 6: exportar (false); break;
+                        case 7: exportar (true); break;
+                        default: break;
+                    }
+                });
+        }
+
+        void novoProjeto()
+        {
+            edit->getTransport().stop (false, false);
+            auto arquivo = juce::File::getSpecialLocation (juce::File::tempDirectory)
+                               .getChildFile ("forja-daw-projeto-"
+                                              + juce::String (juce::Random::getSystemRandom().nextInt (1000000))
+                                              + ".tracktionedit");
+            edit = te::createEmptyEdit (engine, arquivo);
+            edit->playInStopEnabled = true;
+            for (auto* t : te::getAudioTracks (*edit))
+                edit->deleteTrack (t);
+            arquivoAtual = juce::File{};
+            indiceSelecionada = -1;
+            prepararEntradas();
+            remontarTudo();
+            dizer (u8 ("Projeto novo, vazio: + Adicionar trilha para começar."));
+        }
+
+        void importarArquivo()
+        {
+            seletor = std::make_unique<juce::FileChooser> (
+                u8 ("Importar áudio ou MIDI"), juce::File{},
+                "*.wav;*.mp3;*.flac;*.ogg;*.aif;*.aiff;*.mid;*.midi");
+            seletor->launchAsync (juce::FileBrowserComponent::openMode
+                                      | juce::FileBrowserComponent::canSelectFiles
+                                      | juce::FileBrowserComponent::canSelectMultipleItems,
+                [this] (const juce::FileChooser& fc)
+                {
+                    auto arquivos = fc.getResults();
+                    if (arquivos.isEmpty())
+                        return;
+                    for (int i = 0; i < arquivos.size(); ++i)
+                    {
+                        // Primeiro arquivo vai para a trilha selecionada
+                        // (se houver); os demais ganham trilha nova.
+                        if (i == 0 && indiceSelecionada >= 0
+                            && indiceSelecionada < cabecalhos.size())
+                        {
+                            cabecalhos[indiceSelecionada]->importarArquivo (arquivos[i]);
+                        }
+                        else
+                        {
+                            adicionarTrilha();
+                            if (! cabecalhos.isEmpty())
+                                cabecalhos.getLast()->importarArquivo (arquivos[i]);
+                        }
+                        remontarTudo();
+                    }
+                    dizer (u8 ("Importado: ") + arquivos[0].getFileName()
+                           + (arquivos.size() > 1
+                                  ? " (+" + juce::String (arquivos.size() - 1) + ")"
+                                  : ""));
+                });
+        }
+
+        void exportar (bool midi)
+        {
+            if (te::getAudioTracks (*edit).isEmpty())
+            {
+                dizer (u8 ("Nada para exportar: adiciona uma trilha primeiro."));
+                return;
+            }
+            seletor = std::make_unique<juce::FileChooser> (
+                midi ? u8 ("Exportar MIDI") : u8 ("Exportar mixagem"),
+                juce::File{}, midi ? "*.mid" : "*.wav");
+            seletor->launchAsync (juce::FileBrowserComponent::saveMode
+                                      | juce::FileBrowserComponent::canSelectFiles
+                                      | juce::FileBrowserComponent::warnAboutOverwriting,
+                [this, midi] (const juce::FileChooser& fc)
+                {
+                    auto arquivo = fc.getResult();
+                    if (arquivo == juce::File{})
+                        return;
+                    auto extensao = midi ? "mid" : "wav";
+                    if (! arquivo.hasFileExtension (extensao))
+                        arquivo = arquivo.withFileExtension (extensao);
+                    dizer (u8 ("Exportando…"));
+                    te::Renderer::Parameters params (*edit);
+                    params.destFile = arquivo;
+                    params.createMidiFile = midi;
+                    params.audioFormat = midi ? nullptr : &formatoWav;
+                    params.bitDepth = 24;
+                    auto duracao = edit->getLength().inSeconds();
+                    params.time = tracktion::TimeRange (
+                        tracktion::TimePosition::fromSeconds (0.0),
+                        tracktion::TimePosition::fromSeconds (juce::jmax (1.0, duracao)));
+                    params.useMasterPlugins = true;
+                    auto* edicao = edit.get();
+                    juce::Thread::launch ([this, params, arquivo, edicao]
+                    {
+                        auto resultado = te::Renderer::renderToFile (
+                            u8 ("Exportar da Forja DAW"), params);
+                        juce::MessageManager::callAsync ([this, resultado, arquivo, edicao]
+                        {
+                            if (edit.get() != edicao)
+                                return;
+                            dizer (resultado.existsAsFile()
+                                       ? u8 ("Exportado: ") + arquivo.getFileName()
+                                       : u8 ("A exportação falhou."));
+                        });
+                    });
+                });
+        }
+
+        void mostrarConfiguracoes()
+        {
+            auto* tela = new TelaConfiguracoes (engine);
+            tela->aoAplicar = [this]
+            {
+                prepararEntradas();
+                remontarTudo();
+                atualizarDispositivo();
+            };
+            juce::DialogWindow::LaunchOptions opcoes;
+            opcoes.content.setOwned (tela);
+            opcoes.dialogTitle = u8 ("Áudio e MIDI");
+            opcoes.dialogBackgroundColour = ferro;
+            opcoes.escapeKeyTriggersCloseButton = true;
+            opcoes.useNativeTitleBar = true;
+            opcoes.resizable = false;
+            opcoes.launchAsync();
+        }
+
+        void salvarProjeto (bool como)
+        {
+            if (! como && arquivoAtual.existsAsFile())
+            {
+                te::EditFileOperations operacoes (*edit);
+                auto ok = operacoes.saveAs (arquivoAtual, true);
+                dizer (ok ? u8 ("Projeto salvo: ") + arquivoAtual.getFileName()
+                          : u8 ("Não consegui salvar o projeto."));
+                return;
+            }
             seletor = std::make_unique<juce::FileChooser> (
                 "Salvar projeto da Forja DAW", juce::File{}, "*.tracktionedit");
             seletor->launchAsync (juce::FileBrowserComponent::saveMode
@@ -1341,6 +1933,8 @@ namespace
                         arquivo = arquivo.withFileExtension ("tracktionedit");
                     te::EditFileOperations operacoes (*edit);
                     auto ok = operacoes.saveAs (arquivo, true);
+                    if (ok)
+                        arquivoAtual = arquivo;
                     dizer (ok ? u8 ("Projeto salvo: ") + arquivo.getFileName()
                               : u8 ("Não consegui salvar o projeto."));
                 });
@@ -1361,6 +1955,8 @@ namespace
                                                           te::Edit::EditRole::forEditing))
                     {
                         edit = std::move (novo);
+                        arquivoAtual = arquivo;
+                        indiceSelecionada = -1;
                         edit->playInStopEnabled = true;
                         prepararEntradas();
                         remontarTudo();
@@ -1376,6 +1972,14 @@ namespace
         juce::Label titulo, posicao, estado, bpm, bpmRotulo;
         juce::TextButton inicio, play, pausa, parar, gravar, loop, metronomo;
         juce::TextButton adicionar, salvar, abrir, desfazer, refazer;
+        juce::TextButton menuArquivo, configAudio;
+        juce::MenuBarComponent barraMenus;
+        bool mostrarMixer = true;
+        bool mostrarTimeline = true;
+        juce::Label dispositivo;
+        juce::File arquivoAtual;
+        int indiceSelecionada = -1;
+        juce::WavAudioFormat formatoWav;
         juce::OwnedArray<juce::TextButton> botoesSecao;
         juce::OwnedArray<CabecalhoTrilha> cabecalhos;
         juce::OwnedArray<TiraCanal> tiras;
@@ -1450,8 +2054,17 @@ namespace
             addAndMakeVisible (inicial);
             inicial.aoEscolher = [this] (const juce::String& modo)
             {
-                trabalho = std::make_unique<TelaTrabalho> (engine, modo);
-                addAndMakeVisible (*trabalho);
+                if (trabalho == nullptr)
+                {
+                    trabalho = std::make_unique<TelaTrabalho> (engine, modo);
+                    trabalho->aoVoltarInicio = [this]
+                    {
+                        trabalho->setVisible (false);
+                        inicial.setVisible (true);
+                    };
+                    addAndMakeVisible (*trabalho);
+                }
+                trabalho->setVisible (true);
                 inicial.setVisible (false);
                 resized();
                 trabalho->grabKeyboardFocus();
