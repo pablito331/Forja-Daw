@@ -45,7 +45,8 @@ namespace
 
     //======================================================================
     // Knob redondo colorido por função, arrasta na vertical para girar.
-    class Knob : public juce::Component
+    class Knob : public juce::Component,
+                 public juce::SettableTooltipClient
     {
     public:
         Knob (juce::Colour corTampa, double minimo, double maximo, double inicial)
@@ -550,6 +551,276 @@ namespace
         juce::OwnedArray<juce::Label> rotulos;
         FaderMesa fader;
         juce::Rectangle<int> medidorArea, medidorArea2, limiterArea;
+        bool tocando = false;
+        float faseAnim = 0.0f;
+    };
+
+    // Fader horizontal para o mixer compacto estilo conceito de gravação:
+    // trilho escuro, capa branca com linha vermelha, como o da mesa.
+    class FaderHorizontal : public juce::Slider
+    {
+    public:
+        FaderHorizontal()
+        {
+            setSliderStyle (juce::Slider::LinearHorizontal);
+            setRange (0.0, 1.0, 0.001);
+            setValue (0.75, juce::dontSendNotification);
+            setTextBoxStyle (juce::Slider::NoTextBox, false, 0, 0);
+        }
+
+        void paint (juce::Graphics& g) override
+        {
+            auto area = getLocalBounds().toFloat();
+            auto trilho = area.withSizeKeepingCentre (area.getWidth() - 16.0f, 5.0f);
+            g.setColour (juce::Colours::black);
+            g.fillRoundedRectangle (trilho, 2.5f);
+            g.setColour (juce::Colour (0xff3b4451));
+            for (int i = 0; i <= 10; ++i)
+            {
+                auto x = trilho.getX() + trilho.getWidth() * (float) i / 10.0f;
+                g.drawLine (x, trilho.getY() - 4.0f, x, trilho.getY() - 1.0f, 1.0f);
+                g.drawLine (x, trilho.getBottom() + 1.0f, x, trilho.getBottom() + 4.0f, 1.0f);
+            }
+            auto norm = (float) ((getValue() - getMinimum()) / (getMaximum() - getMinimum()));
+            auto cx = trilho.getX() + norm * trilho.getWidth();
+            auto capa = juce::Rectangle<float> (cx - 7.0f, area.getCentreY() - 11.0f, 14.0f, 22.0f);
+            juce::ColourGradient grad (juce::Colours::white, capa.getX(), capa.getY(),
+                                       juce::Colour (0xffb9c2cc), capa.getX(), capa.getBottom(), false);
+            g.setGradientFill (grad);
+            g.fillRoundedRectangle (capa, 3.0f);
+            g.setColour (juce::Colour (0xff39414d));
+            g.drawRoundedRectangle (capa, 3.0f, 1.0f);
+            g.setColour (vermelho);
+            g.drawLine (cx, capa.getY() + 2.0f, cx, capa.getBottom() - 2.0f, 1.6f);
+        }
+    };
+
+    void desenharMedidorHorizontal (juce::Graphics& g, juce::Rectangle<int> medidor, float nivel)
+    {
+        g.setColour (juce::Colours::black);
+        g.fillRoundedRectangle (medidor.toFloat(), 2.0f);
+        auto largura = (int) ((float) medidor.getWidth() * juce::jlimit (0.0f, 1.0f, nivel));
+        if (largura <= 0)
+            return;
+        juce::ColourGradient mg (juce::Colour (0xff76b58b), (float) medidor.getX(), 0.0f,
+                                 juce::Colour (0xffdb6d60), (float) medidor.getRight(), 0.0f, false);
+        mg.addColour (0.62, brasaClara);
+        mg.addColour (0.82, brasa);
+        g.setGradientFill (mg);
+        g.fillRect (medidor.withWidth (largura));
+    }
+
+    // Fita adesiva creme com o nome da trilha, bem visível: é assim que se
+    // sabe de quem é cada canal, em qualquer modo do mixer. O nome vem
+    // direto da track a cada pintura; renomear remonta e atualiza na hora.
+    void desenharFitaNome (juce::Graphics& g, juce::Rectangle<int> fitaArea,
+                           const juce::String& nome, float tamanhoFonte = 11.0f)
+    {
+        g.saveState();
+        g.addTransform (juce::AffineTransform::rotation (-0.012f,
+                        (float) fitaArea.getCentreX(), (float) fitaArea.getCentreY()));
+        g.setColour (fita);
+        g.fillRoundedRectangle (fitaArea.toFloat(), 2.0f);
+        g.setColour (juce::Colour (0xffd8c9a3));
+        g.drawRoundedRectangle (fitaArea.toFloat().reduced (0.5f), 2.0f, 1.0f);
+        g.setColour (juce::Colour (0xff2e281c));
+        g.setFont (juce::FontOptions (tamanhoFonte, juce::Font::bold));
+        g.drawText (nome, fitaArea.reduced (4, 0), juce::Justification::centredLeft, true);
+        g.restoreState();
+    }
+
+    //======================================================================
+    // Tira horizontal do mixer compacto (conceito de gravação): fita com
+    // nome, volume em fader horizontal, pan, mute e solo por canal.
+    class TiraHorizontal : public juce::Component,
+                           private juce::Timer
+    {
+    public:
+        static constexpr int alturaIdeal = 38;
+
+        TiraHorizontal (te::AudioTrack& trilha, int numero)
+            : track (trilha), num (numero),
+              panKnob (cinza, -1.0, 1.0, 0.0)
+        {
+            if (auto* vp = track.getVolumePlugin())
+            {
+                fader.setValue (juce::jlimit (0.0, 1.0,
+                    0.75 + (double) vp->getVolumeDb() / 40.0),
+                    juce::dontSendNotification);
+                panKnob.setValor (vp->getPan());
+            }
+            fader.onValueChange = [this]
+            {
+                if (auto* vp = track.getVolumePlugin())
+                    vp->setVolumeDb ((float) (fader.getValue() - 0.75) * 40.0f);
+            };
+            addAndMakeVisible (fader);
+
+            panKnob.setTooltip (u8 ("Pan"));
+            panKnob.aoMudar = [this] (double v)
+            {
+                if (auto* vp = track.getVolumePlugin())
+                    vp->setPan ((float) v);
+            };
+            addAndMakeVisible (panKnob);
+            panRotulo = rotulo ("PAN");
+            addAndMakeVisible (panRotulo);
+
+            mute.setButtonText ("M");
+            solo.setButtonText ("S");
+            for (auto* b : { &mute, &solo })
+            {
+                b->setClickingTogglesState (true);
+                estiloBotao (*b);
+                addAndMakeVisible (*b);
+            }
+            mute.setToggleState (track.isMuted (false), juce::dontSendNotification);
+            solo.setToggleState (track.isSolo (false), juce::dontSendNotification);
+            mute.onClick = [this] { track.setMute (mute.getToggleState()); };
+            solo.onClick = [this] { track.setSolo (solo.getToggleState()); };
+            startTimerHz (12);
+        }
+
+        ~TiraHorizontal() override { delete panRotulo; }
+
+        te::AudioTrack& getTrilha() { return track; }
+        void setTocando (bool t) { tocando = t; }
+
+        void paint (juce::Graphics& g) override
+        {
+            auto area = getLocalBounds();
+            juce::ColourGradient grad (ferroClaro, 0.0f, 0.0f, ferro, 0.0f,
+                                       (float) area.getHeight(), false);
+            g.setGradientFill (grad);
+            g.fillRoundedRectangle (area.toFloat(), 6.0f);
+            g.setColour (linha);
+            g.drawRoundedRectangle (area.toFloat().reduced (0.5f), 6.0f, 1.0f);
+
+            g.setColour (brasaClara);
+            g.setFont (juce::FontOptions (9.0f, juce::Font::bold));
+            g.drawText (juce::String (num), numeroArea, juce::Justification::centred);
+
+            // Nome da trilha na fita, sincronizado com a track.
+            desenharFitaNome (g, fitaArea, track.getName(), 12.0f);
+
+            auto nivel = tocando && ! track.isMuted (false)
+                             ? (float) fader.getValue()
+                                   * (0.55f + 0.35f * std::abs (std::sin (faseAnim)))
+                             : 0.0f;
+            desenharMedidorHorizontal (g, medidorArea, nivel);
+        }
+
+        void resized() override
+        {
+            auto area = getLocalBounds().reduced (5, 4);
+            numeroArea = area.removeFromLeft (24);
+            fitaArea = area.removeFromLeft (150).reduced (0, 3);
+            area.removeFromLeft (6);
+            solo.setBounds (area.removeFromRight (34).reduced (1, 3));
+            mute.setBounds (area.removeFromRight (34).reduced (1, 3));
+            auto panArea = area.removeFromRight (44);
+            panKnob.setBounds (panArea.removeFromTop (22)
+                                   .withSizeKeepingCentre (20, 20));
+            panRotulo->setBounds (panArea);
+            medidorArea = area.removeFromBottom (7).reduced (8, 1);
+            fader.setBounds (area);
+        }
+
+    private:
+        void timerCallback() override { faseAnim += 0.35f; repaint (medidorArea); }
+
+        te::AudioTrack& track;
+        int num;
+        FaderHorizontal fader;
+        Knob panKnob;
+        juce::Label* panRotulo = nullptr;
+        juce::TextButton mute, solo;
+        juce::Rectangle<int> numeroArea, fitaArea, medidorArea;
+        bool tocando = false;
+        float faseAnim = 0.0f;
+    };
+
+    // Master compacto dourado à direita do mixer horizontal.
+    class MasterHorizontal : public juce::Component,
+                             private juce::Timer
+    {
+    public:
+        explicit MasterHorizontal (te::Edit& edicao)
+            : edit (edicao), panKnob (cinza, -1.0, 1.0, 0.0)
+        {
+            if (auto mp = edit.getMasterVolumePlugin())
+            {
+                fader.setValue (juce::jlimit (0.0, 1.0,
+                    0.75 + (double) mp->getVolumeDb() / 40.0),
+                    juce::dontSendNotification);
+                panKnob.setValor (mp->getPan());
+            }
+            fader.onValueChange = [this]
+            {
+                if (auto mp = edit.getMasterVolumePlugin())
+                    mp->setVolumeDb ((float) (fader.getValue() - 0.75) * 40.0f);
+            };
+            addAndMakeVisible (fader);
+            panKnob.setTooltip (u8 ("Pan do master"));
+            panKnob.aoMudar = [this] (double v)
+            {
+                if (auto mp = edit.getMasterVolumePlugin())
+                    mp->setPan ((float) v);
+            };
+            addAndMakeVisible (panKnob);
+            panRotulo = rotulo ("PAN");
+            addAndMakeVisible (panRotulo);
+            startTimerHz (12);
+        }
+
+        ~MasterHorizontal() override { delete panRotulo; }
+        void setTocando (bool t) { tocando = t; }
+
+        void paint (juce::Graphics& g) override
+        {
+            auto area = getLocalBounds();
+            juce::ColourGradient grad (juce::Colour (0xff2b2418), 0.0f, 0.0f,
+                                       juce::Colour (0xff171410), 0.0f,
+                                       (float) area.getHeight(), false);
+            g.setGradientFill (grad);
+            g.fillRoundedRectangle (area.toFloat(), 6.0f);
+            g.setColour (juce::Colour (0xffc9a24b));
+            g.drawRoundedRectangle (area.toFloat().reduced (0.5f), 6.0f, 1.2f);
+            desenharFitaNome (g, fitaArea, "MASTER", 12.0f);
+            auto nivel = tocando
+                             ? (float) fader.getValue()
+                                   * (0.6f + 0.3f * std::abs (std::sin (faseAnim)))
+                             : 0.0f;
+            desenharMedidorHorizontal (g, medidorArea, nivel);
+            desenharMedidorHorizontal (g, medidorArea2, nivel * 0.92f);
+        }
+
+        void resized() override
+        {
+            auto area = getLocalBounds().reduced (6, 5);
+            fitaArea = area.removeFromTop (24).reduced (0, 2);
+            auto panArea = area.removeFromRight (44);
+            panKnob.setBounds (panArea.removeFromTop (22)
+                                   .withSizeKeepingCentre (20, 20));
+            panRotulo->setBounds (panArea.removeFromTop (12));
+            medidorArea2 = area.removeFromBottom (7).reduced (8, 1);
+            medidorArea  = area.removeFromBottom (7).reduced (8, 1);
+            fader.setBounds (area);
+        }
+
+    private:
+        void timerCallback() override
+        {
+            faseAnim += 0.35f;
+            repaint (medidorArea);
+            repaint (medidorArea2);
+        }
+
+        te::Edit& edit;
+        FaderHorizontal fader;
+        Knob panKnob;
+        juce::Label* panRotulo = nullptr;
+        juce::Rectangle<int> fitaArea, medidorArea, medidorArea2;
         bool tocando = false;
         float faseAnim = 0.0f;
     };
@@ -1832,6 +2103,8 @@ namespace
                          private juce::Timer
     {
     public:
+        enum class ModoMixer { completo, compactoHorizontal, oculto };
+
         TelaTrabalho (te::Engine& motor, const juce::String& modo)
             : engine (motor)
         {
@@ -1857,7 +2130,7 @@ namespace
             pausa.setButtonText (u8 ("⏸"));
             parar.setButtonText (u8 ("⏹ Parar"));
             gravar.setButtonText (u8 ("● Gravar"));
-            loop.setButtonText (u8 ("↻ Loop"));
+            loop.setButtonText (u8 ("↻ LOOP"));
             metronomo.setButtonText (u8 ("Metrônomo"));
             for (auto* b : { &inicio, &play, &pausa, &parar, &loop, &metronomo })
             {
@@ -1868,6 +2141,13 @@ namespace
             gravar.setColour (juce::TextButton::textColourOffId, juce::Colour (0xffffb3a3));
             addAndMakeVisible (gravar);
             loop.setClickingTogglesState (true);
+            // Loop bem visível no transporte: apagado em brasa sobre o
+            // ferro, aceso em brasa cheia quando ativo.
+            loop.setTooltip (u8 ("Repetir os 4 primeiros compassos"));
+            loop.setColour (juce::TextButton::buttonColourId, juce::Colour (0xff2b1c0d));
+            loop.setColour (juce::TextButton::buttonOnColourId, brasa);
+            loop.setColour (juce::TextButton::textColourOffId, brasaClara);
+            loop.setColour (juce::TextButton::textColourOnId, juce::Colour (0xff1a1005));
             metronomo.setClickingTogglesState (true);
             metronomo.setToggleState (edit->clickTrackEnabled.get(), juce::dontSendNotification);
 
@@ -1890,6 +2170,9 @@ namespace
                 }
                 else
                     t.looping = false;
+                dizer (loop.getToggleState()
+                           ? u8 ("Loop ligado: repete os 4 primeiros compassos.")
+                           : u8 ("Loop desligado."));
             };
             metronomo.onClick = [this]
             { edit->clickTrackEnabled = metronomo.getToggleState(); };
@@ -2038,12 +2321,22 @@ namespace
                                   ! cabecalhos.isEmpty());
                     break;
                 case 2:
-                    menu.addItem (21, "Mixer (Ctrl+M)", true, mostrarMixer);
+                {
+                    juce::PopupMenu menuMixer;
+                    menuMixer.addItem (25, "Mixer completo", true,
+                                       modoMixer == ModoMixer::completo);
+                    menuMixer.addItem (26, "Mixer compacto horizontal", true,
+                                       modoMixer == ModoMixer::compactoHorizontal);
+                    menuMixer.addItem (27, "Mixer oculto (Ctrl+M)", true,
+                                       modoMixer == ModoMixer::oculto);
+                    menu.addSubMenu ("Mixer", menuMixer);
                     menu.addItem (22, "Linha do tempo", true, mostrarTimeline);
-                    menu.addItem (24, "Tiras compactas (Ctrl+K)", true, tirasCompactas);
+                    menu.addItem (24, "Tiras compactas (Ctrl+K)",
+                                  modoMixer == ModoMixer::completo, tirasCompactas);
                     menu.addSeparator();
                     menu.addItem (23, "Tela inicial");
                     break;
+                }
                 case 3:
                     menu.addItem (31, u8 ("Áudio…"));
                     menu.addItem (32, "MIDI…");
@@ -2077,9 +2370,9 @@ namespace
                     else if (! cabecalhos.isEmpty())
                         removerTrilha (&cabecalhos.getLast()->getTrilha());
                     break;
-                case 21:
-                    alternarMixer();
-                    break;
+                case 25: definirModoMixer (ModoMixer::completo); break;
+                case 26: definirModoMixer (ModoMixer::compactoHorizontal); break;
+                case 27: definirModoMixer (ModoMixer::oculto); break;
                 case 24:
                     alternarCompactas (! tirasCompactas);
                     break;
@@ -2133,6 +2426,13 @@ namespace
                 }
             }
             remontarTudo();
+            // Conferência visual do conceito: mixer compacto horizontal
+            // com o loop aceso, só no modo demonstração.
+            if (std::getenv ("FORJA_DEMO_HORIZONTAL") != nullptr)
+            {
+                definirModoMixer (ModoMixer::compactoHorizontal);
+                edit->getTransport().looping = true;
+            }
         }
 
         bool keyPressed (const juce::KeyPress& tecla) override
@@ -2198,7 +2498,7 @@ namespace
             pausa.setBounds  (transporte.removeFromLeft (52).reduced (3));
             parar.setBounds  (transporte.removeFromLeft (96).reduced (3));
             gravar.setBounds (transporte.removeFromLeft (110).reduced (3));
-            loop.setBounds   (transporte.removeFromLeft (84).reduced (3));
+            loop.setBounds   (transporte.removeFromLeft (112).reduced (3));
             metronomo.setBounds (transporte.removeFromLeft (118).reduced (3));
             transporte.removeFromLeft (10);
             bpmRotulo.setBounds (transporte.removeFromLeft (38).reduced (0, 8));
@@ -2220,18 +2520,31 @@ namespace
             estado.setBounds (rodape);
 
             // Mixer embaixo, trilhas em cima, divisor arrastável entre
-            // os dois; Exibir/botão pode ocultar mixer e/ou timeline.
+            // os dois. Três modos (menu Exibir): completo, compacto
+            // horizontal (conceito de gravação) e oculto.
+            bool mixerVisivel = modoMixer != ModoMixer::oculto;
+            bool horizontal = modoMixer == ModoMixer::compactoHorizontal;
             trilhasViewport.setVisible (mostrarTimeline);
-            mesaViewport.setVisible (mostrarMixer);
-            divisor.setVisible (mostrarMixer && mostrarTimeline);
+            mesaViewport.setVisible (mixerVisivel);
+            divisor.setVisible (mixerVisivel && mostrarTimeline && ! horizontal);
+            for (auto* tira : tiras)
+                tira->setVisible (modoMixer == ModoMixer::completo);
+            for (auto* tiraH : tirasH)
+                tiraH->setVisible (horizontal);
             if (master != nullptr)
-                master->setVisible (mostrarMixer);
-            auto alturaMesa = ! mostrarMixer ? 0
+                master->setVisible (modoMixer == ModoMixer::completo);
+            if (masterH != nullptr)
+                masterH->setVisible (horizontal);
+            int alturaHorizontal = juce::jlimit (96, 300,
+                (int) tirasH.size() * (TiraHorizontal::alturaIdeal + 4) + 12);
+            auto alturaMesa = ! mixerVisivel ? 0
                 : ! mostrarTimeline ? area.getHeight()
+                : horizontal ? juce::jmin (alturaHorizontal,
+                                           juce::jmax (96, area.getHeight() - 170))
                 : juce::jlimit (220, juce::jmax (220, area.getHeight() - 170),
                                 (int) ((float) area.getHeight() * fracaoMesa));
             auto mesaArea = area.removeFromBottom (alturaMesa);
-            if (mostrarMixer && mostrarTimeline)
+            if (mixerVisivel && mostrarTimeline && ! horizontal)
                 divisor.setBounds (area.removeFromBottom (9));
             auto trilhasArea = area;
 
@@ -2249,18 +2562,40 @@ namespace
                 linhaTempo->setBounds (250, 0, trilhasConteudo.getWidth() - 250,
                                        alturaConteudo);
 
-            // Mesa com rolagem horizontal; master fixo à direita fora dela.
-            auto masterArea = mesaArea.removeFromRight (TiraMaster::larguraIdeal + 6);
-            if (master != nullptr)
-                master->setBounds (masterArea.reduced (3));
-            mesaViewport.setBounds (mesaArea);
-            auto larguraConteudo = juce::jmax (mesaArea.getWidth(),
-                (int) tiras.size() * (TiraCanal::larguraIdeal + 4));
-            mesaConteudo.setSize (larguraConteudo, mesaArea.getHeight());
-            auto conteudo = mesaConteudo.getLocalBounds();
-            for (auto* tira : tiras)
-                tira->setBounds (conteudo.removeFromLeft (TiraCanal::larguraIdeal + 4)
-                                     .reduced (2, 3));
+            if (horizontal)
+            {
+                // Tiras horizontais empilhadas com rolagem vertical;
+                // master compacto dourado fixo à direita.
+                auto masterArea = mesaArea.removeFromRight (300);
+                if (masterH != nullptr)
+                    masterH->setBounds (masterArea.reduced (3));
+                mesaViewport.setScrollBarsShown (true, false);
+                mesaViewport.setBounds (mesaArea);
+                auto alturaMesaConteudo = juce::jmax (mesaArea.getHeight(),
+                    (int) tirasH.size() * (TiraHorizontal::alturaIdeal + 4) + 6);
+                mesaConteudo.setSize (mesaArea.getWidth() - 12, alturaMesaConteudo);
+                auto conteudo = mesaConteudo.getLocalBounds();
+                for (auto* tiraH : tirasH)
+                    tiraH->setBounds (conteudo.removeFromTop (
+                                          TiraHorizontal::alturaIdeal + 4)
+                                          .reduced (2, 2));
+            }
+            else
+            {
+                // Mesa com rolagem horizontal; master fixo à direita.
+                auto masterArea = mesaArea.removeFromRight (TiraMaster::larguraIdeal + 6);
+                if (master != nullptr)
+                    master->setBounds (masterArea.reduced (3));
+                mesaViewport.setScrollBarsShown (false, true);
+                mesaViewport.setBounds (mesaArea);
+                auto larguraConteudo = juce::jmax (mesaArea.getWidth(),
+                    (int) tiras.size() * (TiraCanal::larguraIdeal + 4));
+                mesaConteudo.setSize (larguraConteudo, mesaArea.getHeight());
+                auto conteudo = mesaConteudo.getLocalBounds();
+                for (auto* tira : tiras)
+                    tira->setBounds (conteudo.removeFromLeft (TiraCanal::larguraIdeal + 4)
+                                         .reduced (2, 3));
+            }
         }
 
     private:
@@ -2408,15 +2743,27 @@ namespace
             return { u8 ("Salão"), u8 ("Eco"), u8 ("Fone"), u8 ("Aux 4") };
         }
 
-        void alternarMixer()
+        void definirModoMixer (ModoMixer modo)
         {
-            mostrarMixer = ! mostrarMixer;
-            ocultarMixer.setButtonText (mostrarMixer ? u8 ("Ocultar mixer")
-                                                     : u8 ("Mostrar mixer"));
+            modoMixer = modo;
+            if (modo != ModoMixer::oculto)
+                ultimoModoVisivel = modo;
+            ocultarMixer.setButtonText (modo == ModoMixer::oculto
+                                            ? u8 ("Mostrar mixer")
+                                            : u8 ("Ocultar mixer"));
             menuItemsChanged();
             resized();
-            dizer (mostrarMixer ? u8 ("Mixer visível.")
-                                : u8 ("Mixer oculto: trilhas com a tela toda (Ctrl+M volta)."));
+            dizer (modo == ModoMixer::completo
+                       ? u8 ("Mixer completo, mesa antiga.")
+                   : modo == ModoMixer::compactoHorizontal
+                       ? u8 ("Mixer compacto horizontal: volume, pan, mute e solo.")
+                       : u8 ("Mixer oculto: trilhas com a tela toda (Ctrl+M volta)."));
+        }
+
+        void alternarMixer()
+        {
+            definirModoMixer (modoMixer == ModoMixer::oculto
+                                  ? ultimoModoVisivel : ModoMixer::oculto);
         }
 
         void alternarCompactas (bool compactar)
@@ -2647,7 +2994,10 @@ namespace
                 if (e.eventComponent == cabecalhos[i]
                     || cabecalhos[i]->isParentOf (e.eventComponent)
                     || e.eventComponent == tiras[i]
-                    || tiras[i]->isParentOf (e.eventComponent))
+                    || tiras[i]->isParentOf (e.eventComponent)
+                    || (juce::isPositiveAndBelow (i, tirasH.size())
+                        && (e.eventComponent == tirasH[i]
+                            || tirasH[i]->isParentOf (e.eventComponent))))
                 {
                     indiceSelecionada = i;
                     mostrarMenuTrilha (i);
@@ -2668,7 +3018,9 @@ namespace
                     { cab->estaArmada(), cab->getEntrada() };
             cabecalhos.clear();
             tiras.clear();
+            tirasH.clear();
             master.reset();
+            masterH.reset();
             linhaTempo.reset (new LinhaTempo (*edit));
             linhaTempo->aoClicarRegua = [this] (double segundos)
             { edit->getTransport().setPosition (tracktion::TimePosition::fromSeconds (segundos)); };
@@ -2745,9 +3097,16 @@ namespace
                 }
                 tiras.add (tira);
                 mesaConteudo.addAndMakeVisible (tira);
+
+                auto* tiraH = new TiraHorizontal (*trilhas[i], i + 1);
+                tiraH->addMouseListener (this, true);
+                tirasH.add (tiraH);
+                mesaConteudo.addAndMakeVisible (tiraH);
             }
             master = std::make_unique<TiraMaster> (*edit);
             addAndMakeVisible (*master);
+            masterH = std::make_unique<MasterHorizontal> (*edit);
+            addAndMakeVisible (*masterH);
             resized();
             repaint();
         }
@@ -2786,13 +3145,19 @@ namespace
                                  + (t.isRecording() ? u8 ("  ·  ● GRAVANDO")
                                     : t.isPlaying() ? u8 ("  ·  tocando") : ""),
                              juce::dontSendNotification);
+            if (loop.getToggleState() != t.looping.get())
+                loop.setToggleState (t.looping.get(), juce::dontSendNotification);
             gravar.setButtonText (t.isRecording() ? u8 ("● Gravando…")
                                                   : u8 ("● Gravar"));
             atualizarDispositivo();
             for (auto* tira : tiras)
                 tira->setTocando (t.isPlaying());
+            for (auto* tiraH : tirasH)
+                tiraH->setTocando (t.isPlaying());
             if (master != nullptr)
                 master->setTocando (t.isPlaying());
+            if (masterH != nullptr)
+                masterH->setTocando (t.isPlaying());
             if (linhaTempo != nullptr)
                 linhaTempo->repaint();
         }
@@ -3034,7 +3399,8 @@ namespace
         float fracaoMesa = 0.52f;
         bool tirasCompactas = false;
         juce::MenuBarComponent barraMenus;
-        bool mostrarMixer = true;
+        ModoMixer modoMixer = ModoMixer::completo;
+        ModoMixer ultimoModoVisivel = ModoMixer::completo;
         bool mostrarTimeline = true;
         juce::Label dispositivo;
         juce::File arquivoAtual;
@@ -3043,8 +3409,10 @@ namespace
         juce::OwnedArray<juce::TextButton> botoesSecao;
         juce::OwnedArray<CabecalhoTrilha> cabecalhos;
         juce::OwnedArray<TiraCanal> tiras;
+        juce::OwnedArray<TiraHorizontal> tirasH;
         std::unique_ptr<LinhaTempo> linhaTempo;
         std::unique_ptr<TiraMaster> master;
+        std::unique_ptr<MasterHorizontal> masterH;
         juce::Component mesaConteudo, trilhasConteudo;
         juce::Viewport trilhasViewport;
         juce::Viewport mesaViewport;
