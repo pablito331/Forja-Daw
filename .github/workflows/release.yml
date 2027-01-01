@@ -35,6 +35,7 @@ jobs:
         run: |
           mkdir -p dist
           find build -type f \( -name "ForjaProva" -o -name "ForjaProva.exe" \) -exec cp {} dist/ \;
+          cp -R build/ForjaDAW_artefacts/Release/Forja\ DAW* dist/ 2>/dev/null || true
           cp README.md dist/
           cd dist && zip -r ../${{ matrix.artifact }}.zip . || 7z a ../${{ matrix.artifact }}.zip .
       - uses: actions/upload-artifact@v4
