@@ -43,6 +43,12 @@ add_subdirectory(${juce_SOURCE_DIR} ${CMAKE_BINARY_DIR}/juce)
 # cortes HP/LP da tira/EQ. Precisa valer para a biblioteca do motor e
 # para o app, por isso a definição é global antes dos módulos.
 add_compile_definitions(TRACKTION_AIR_WINDOWS=1)
+# Os fontes Airwindows usam M_PI; no MSVC isso só aparece com
+# _USE_MATH_DEFINES antes do <cmath>. Global para cobrir a biblioteca
+# do motor, onde esses fontes compilam.
+if (MSVC)
+    add_compile_definitions(_USE_MATH_DEFINES)
+endif()
 add_subdirectory(${tracktion_engine_SOURCE_DIR}/modules
                  ${CMAKE_BINARY_DIR}/tracktion_modules)
 
