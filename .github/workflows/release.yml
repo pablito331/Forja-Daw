@@ -16,7 +16,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { name: Linux,   os: ubuntu-latest,  artifact: forja-daw-linux }
+          - { name: Linux,   os: ubuntu-22.04,  artifact: forja-daw-linux }
           - { name: Windows, os: windows-latest, artifact: forja-daw-windows }
           - { name: macOS,   os: macos-latest,   artifact: forja-daw-macos }
     steps:
