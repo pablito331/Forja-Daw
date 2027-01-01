@@ -187,7 +187,7 @@ namespace
                       private juce::Timer
     {
     public:
-        static constexpr int larguraIdeal = 92;
+        static constexpr int larguraIdeal = 80;
 
         TiraCanal (te::AudioTrack& trilha, int numero)
             : track (trilha), num (numero)
@@ -201,8 +201,7 @@ namespace
                 { "GRAVE",       azul,     -15.0, 15.0, 0.0 },
                 { "COMP LIMIAR", brasa,     0.01,  1.0, 1.0 },
                 { "COMP RAZÃO",  brasa,      1.0, 20.0, 1.0 },
-                { "ENVIO 1",     vermelho,   0.0,  1.0, 0.0 },
-                { "ENVIO 2",     vermelho,   0.0,  1.0, 0.0 },
+                { "SATURAÇÃO",   vermelho,   0.0,  1.0, 0.0 },
                 { "PAN",         cinza,     -1.0,  1.0, 0.0 },
             };
             for (auto& f : filas)
@@ -213,7 +212,8 @@ namespace
                 addAndMakeVisible (rotulos.getLast());
             }
             ganho = knobs[0]; corte = knobs[1]; agudo = knobs[2]; medio = knobs[3];
-            grave = knobs[4]; limiar = knobs[5]; razao = knobs[6]; pan = knobs[9];
+            grave = knobs[4]; limiar = knobs[5]; razao = knobs[6];
+            saturacao = knobs[7]; pan = knobs[8];
 
             // EQ e compressor internos: reaproveita os que a trilha já
             // tiver (a mesa remonta ao adicionar/remover/reabrir).
@@ -237,18 +237,22 @@ namespace
                 }
 
             ganho->aoMudar = [this] (double) { aplicarVolume(); };
-            agudo->aoMudar = [this] (double v) { if (eq != nullptr) eq->setHighGain ((float) v); };
-            medio->aoMudar = [this] (double v) { if (eq != nullptr) { eq->setMidGain1 ((float) v); eq->setMidGain2 ((float) v); } };
-            grave->aoMudar = [this] (double v) { if (eq != nullptr) eq->setLowGain ((float) v); };
-            corte->aoMudar = [this] (double v) { if (eq != nullptr) eq->setLowFreq (20.0f + (float) v * 380.0f); };
-            limiar->aoMudar = [this] (double v) { if (comp != nullptr) comp->setThreshold ((float) v); };
-            razao->aoMudar  = [this] (double v) { if (comp != nullptr) comp->setRatio ((float) v); };
+            agudo->aoMudar = [this] (double v) { if (eq != nullptr && track.pluginList.contains (eq)) eq->setHighGain ((float) v); };
+            medio->aoMudar = [this] (double v) { if (eq != nullptr && track.pluginList.contains (eq)) { eq->setMidGain1 ((float) v); eq->setMidGain2 ((float) v); } };
+            grave->aoMudar = [this] (double v) { if (eq != nullptr && track.pluginList.contains (eq)) eq->setLowGain ((float) v); };
+            corte->aoMudar = [this] (double v) { if (eq != nullptr && track.pluginList.contains (eq)) eq->setLowFreq (20.0f + (float) v * 380.0f); };
+            limiar->aoMudar = [this] (double v) { if (comp != nullptr && track.pluginList.contains (comp)) comp->setThreshold ((float) v); };
+            razao->aoMudar  = [this] (double v) { if (comp != nullptr && track.pluginList.contains (comp)) comp->setRatio ((float) v); };
             pan->aoMudar = [this] (double v)
             {
                 if (auto* vp = track.getVolumePlugin())
                     vp->setPan ((float) v);
             };
-            // Envios 1/2: visuais nesta rodada (aux do Tracktion depois).
+            // Sem sends na tira da DAW (decisão do Pablo: envio fica na
+            // DAW mesmo; sends só no mixer do Drumforge). No lugar, a
+            // saturação para o gostinho analógico — visual nesta rodada,
+            // o DSP Forja entra na integração gradual dos plugins.
+            (void) saturacao;
 
             mute.setButtonText ("M");
             solo.setButtonText ("S");
@@ -264,6 +268,12 @@ namespace
             mute.onClick = [this] { track.setMute (mute.getToggleState()); };
             solo.onClick = [this] { track.setSolo (solo.getToggleState()); };
 
+            saida.setButtonText (u8 ("SAÍDA MAIN ▾"));
+            saida.setColour (juce::TextButton::buttonColourId, juce::Colours::black);
+            saida.setColour (juce::TextButton::textColourOffId, brasaClara);
+            saida.onClick = [this] { if (aoRota != nullptr) aoRota(); };
+            addAndMakeVisible (saida);
+
             fader.onValueChange = [this] { aplicarVolume(); };
             addAndMakeVisible (fader);
             startTimerHz (12);
@@ -271,6 +281,20 @@ namespace
 
         te::AudioTrack& getTrilha() { return track; }
         void setTocando (bool t) { tocando = t; }
+        std::function<void()> aoRota;
+        // Modo compacto (gravar sem distração): só nome, M/S, fader e
+        // medidor; os knobs recolhem.
+        void setCompacta (bool c)
+        {
+            compacta = c;
+            for (auto* k : knobs)    k->setVisible (! c);
+            for (auto* r : rotulos)  r->setVisible (! c);
+            fase.setVisible (! c);
+            saida.setVisible (! c);
+            resized();
+            repaint();
+        }
+        bool estaCompacta() const { return compacta; }
 
         void paint (juce::Graphics& g) override
         {
@@ -288,12 +312,6 @@ namespace
             g.drawText ("CANAL " + juce::String (num),
                         area.withHeight (18), juce::Justification::centred);
 
-            // SAÍDA MAIN como serigrafia da mesa.
-            g.setColour (juce::Colours::black);
-            g.fillRoundedRectangle (saidaArea.toFloat(), 2.0f);
-            g.setColour (brasaClara);
-            g.setFont (juce::FontOptions (8.0f, juce::Font::bold));
-            g.drawText (u8 ("SAÍDA MAIN"), saidaArea, juce::Justification::centred);
 
             auto nivel = tocando && ! track.isMuted (false)
                              ? (float) fader.getValue() * (0.55f + 0.35f * std::abs (std::sin (faseAnim)))
@@ -317,18 +335,27 @@ namespace
         {
             auto area = getLocalBounds().reduced (4);
             area.removeFromTop (16);
-            for (int i = 0; i < knobs.size(); ++i)
-            {
-                auto faixa = area.removeFromTop (28);
-                knobs[i]->setBounds (faixa.removeFromTop (20).withSizeKeepingCentre (20, 20));
-                rotulos[i]->setBounds (faixa);
-            }
+            if (! compacta)
+                for (int i = 0; i < knobs.size(); ++i)
+                {
+                    auto faixa = area.removeFromTop (28);
+                    knobs[i]->setBounds (faixa.removeFromTop (20).withSizeKeepingCentre (20, 20));
+                    rotulos[i]->setBounds (faixa);
+                }
             auto ms = area.removeFromTop (20);
-            auto terco = ms.getWidth() / 3;
-            mute.setBounds (ms.removeFromLeft (terco).reduced (1));
-            solo.setBounds (ms.removeFromLeft (terco).reduced (1));
-            fase.setBounds (ms.reduced (1));
-            saidaArea = area.removeFromTop (16).reduced (1, 1);
+            if (compacta)
+            {
+                mute.setBounds (ms.removeFromLeft (ms.getWidth() / 2).reduced (1));
+                solo.setBounds (ms.reduced (1));
+            }
+            else
+            {
+                auto terco = ms.getWidth() / 3;
+                mute.setBounds (ms.removeFromLeft (terco).reduced (1));
+                solo.setBounds (ms.removeFromLeft (terco).reduced (1));
+                fase.setBounds (ms.reduced (1));
+                saida.setBounds (area.removeFromTop (16).reduced (1, 1));
+            }
             area.removeFromBottom (22);              // fita
             medidorArea = area.removeFromRight (7).reduced (0, 6);
             fader.setBounds (area);
@@ -350,12 +377,14 @@ namespace
         te::CompressorPlugin* comp = nullptr;
         juce::OwnedArray<Knob> knobs;
         Knob *ganho = nullptr, *corte = nullptr, *agudo = nullptr, *medio = nullptr,
-             *grave = nullptr, *limiar = nullptr, *razao = nullptr, *pan = nullptr;
+             *grave = nullptr, *limiar = nullptr, *razao = nullptr,
+             *saturacao = nullptr, *pan = nullptr;
         juce::OwnedArray<juce::Label> rotulos;
-        juce::TextButton mute, solo, fase;
+        juce::TextButton mute, solo, fase, saida;
         FaderMesa fader;
-        juce::Rectangle<int> medidorArea, saidaArea;
+        juce::Rectangle<int> medidorArea;
         bool tocando = false;
+        bool compacta = false;
         float faseAnim = 0.0f;
     };
 
@@ -365,7 +394,7 @@ namespace
                        private juce::Timer
     {
     public:
-        static constexpr int larguraIdeal = 104;
+        static constexpr int larguraIdeal = 96;
 
         explicit TiraMaster (te::Edit& edicao) : edit (edicao)
         {
@@ -535,6 +564,17 @@ namespace
             arquivo.onClick = [this] { escolherArquivo(); };
             addAndMakeVisible (arquivo);
 
+            // FX e roteamento por faixa, estilo Reaper.
+            fx.setButtonText ("FX");
+            rota.setButtonText (u8 ("Rota"));
+            for (auto* b : { &fx, &rota })
+            {
+                estiloBotao (*b);
+                addAndMakeVisible (*b);
+            }
+            fx.onClick   = [this] { if (aoFX != nullptr) aoFX(); };
+            rota.onClick = [this] { if (aoRota != nullptr) aoRota(); };
+
             remover.setButtonText (u8 ("✕"));
             estiloBotao (remover);
             remover.onClick = [this] { if (aoRemover != nullptr) aoRemover(); };
@@ -542,6 +582,8 @@ namespace
         }
 
         std::function<bool (bool, int)> aoArmar;
+        std::function<void()> aoFX;
+        std::function<void()> aoRota;
         std::function<void()> aoSelecionar;
         bool selecionada = false;
         void importarArquivo (const juce::File& arq)
@@ -582,7 +624,9 @@ namespace
             auto area = getLocalBounds().reduced (6, 4);
             area.removeFromLeft (14);
             auto linha1 = area.removeFromTop (24);
-            nome.setBounds (linha1.removeFromLeft (linha1.getWidth() - 86));
+            nome.setBounds (linha1.removeFromLeft (linha1.getWidth() - 160));
+            fx.setBounds (linha1.removeFromLeft (34).reduced (1));
+            rota.setBounds (linha1.removeFromLeft (42).reduced (1));
             mute.setBounds (linha1.removeFromLeft (26).reduced (1));
             solo.setBounds (linha1.removeFromLeft (26).reduced (1));
             remover.setBounds (linha1.reduced (1));
@@ -701,7 +745,7 @@ namespace
         te::AudioTrack& track;
         int num;
         juce::Label nome;
-        juce::TextButton armar, mute, solo, arquivo, remover;
+        juce::TextButton armar, mute, solo, arquivo, remover, fx, rota;
         juce::ComboBox entrada;
         std::unique_ptr<juce::FileChooser> seletor;
     };
@@ -1108,6 +1152,355 @@ namespace
 
     //======================================================================
     // Tela de trabalho: transporte, timeline, mesa.
+    //======================================================================
+    // Cadeia de plugins da faixa, estilo Reaper: lista, liga/desliga,
+    // remove e adiciona internos. VST3 externo entra na rodada de
+    // plugins; o lugar já está reservado na lista de adicionar.
+    int indiceAntesDoVolume (te::AudioTrack& trilha)
+    {
+        int i = 0;
+        for (auto* plug : trilha.pluginList)
+        {
+            if (dynamic_cast<te::VolumeAndPanPlugin*> (plug) != nullptr)
+                return i;
+            ++i;
+        }
+        return i;
+    }
+
+    class JanelaFX : public juce::Component
+    {
+    public:
+        explicit JanelaFX (te::AudioTrack& trilha) : track (trilha)
+        {
+            titulo.setText (u8 ("FX — ") + track.getName(), juce::dontSendNotification);
+            titulo.setFont (juce::FontOptions (16.0f, juce::Font::bold));
+            titulo.setColour (juce::Label::textColourId, texto);
+            addAndMakeVisible (titulo);
+            nota.setText (u8 ("EQ e compressor da tira são fixos (dá para desligar). "
+                              "VST3 externo chega na rodada de plugins."),
+                          juce::dontSendNotification);
+            nota.setColour (juce::Label::textColourId, apagado);
+            nota.setFont (juce::FontOptions (11.0f));
+            addAndMakeVisible (nota);
+
+            struct Novo { const char* rotulo; const char* tipo; };
+            const Novo novos[] = {
+                { "+ EQ",      te::EqualiserPlugin::xmlTypeName },
+                { "+ Comp",    te::CompressorPlugin::xmlTypeName },
+                { "+ Salão",   te::ReverbPlugin::xmlTypeName },
+                { "+ Eco",     te::DelayPlugin::xmlTypeName },
+                { "+ Chorus",  te::ChorusPlugin::xmlTypeName },
+            };
+            for (auto& n : novos)
+            {
+                auto* b = new juce::TextButton (u8 (n.rotulo));
+                estiloBotao (*b);
+                auto tipo = juce::String (n.tipo);
+                b->onClick = [this, tipo] { adicionar (tipo); };
+                botoesNovos.add (b);
+                addAndMakeVisible (b);
+            }
+            auto* vst = new juce::TextButton (u8 ("+ VST3 externo…"));
+            estiloBotao (*vst);
+            vst->setEnabled (false);
+            botoesNovos.add (vst);
+            addAndMakeVisible (vst);
+
+            fechar.setButtonText ("Fechar");
+            estiloBotao (fechar, true);
+            fechar.onClick = [this]
+            {
+                if (auto* dw = findParentComponentOfClass<juce::DialogWindow>())
+                    dw->exitModalState (0);
+                if (aoFechar != nullptr)
+                    aoFechar();
+            };
+            addAndMakeVisible (fechar);
+            reconstruir();
+            setSize (460, 420);
+        }
+
+        std::function<void()> aoFechar;
+
+        void paint (juce::Graphics& g) override { g.fillAll (ferro); }
+
+        void resized() override
+        {
+            auto area = getLocalBounds().reduced (12);
+            titulo.setBounds (area.removeFromTop (26));
+            nota.setBounds (area.removeFromTop (30));
+            auto rodape = area.removeFromBottom (36);
+            fechar.setBounds (rodape.removeFromRight (110).reduced (2));
+            auto novosArea = area.removeFromBottom (40);
+            for (auto* b : botoesNovos)
+                b->setBounds (novosArea.removeFromLeft (novosArea.getWidth()
+                                  / juce::jmax (1, botoesNovos.size())).reduced (2));
+            for (auto& linha : linhas)
+                linha->setBounds (area.removeFromTop (34).reduced (0, 2));
+        }
+
+    private:
+        struct Linha : public juce::Component
+        {
+            juce::ToggleButton ligado;
+            juce::Label nome;
+            juce::TextButton remover;
+            Linha (const juce::String& n, bool on, bool podeRemover)
+            {
+                ligado.setToggleState (on, juce::dontSendNotification);
+                addAndMakeVisible (ligado);
+                nome.setText (n, juce::dontSendNotification);
+                nome.setColour (juce::Label::textColourId, texto);
+                addAndMakeVisible (nome);
+                remover.setButtonText (u8 ("Remover"));
+                estiloBotao (remover);
+                remover.setEnabled (podeRemover);
+                addAndMakeVisible (remover);
+            }
+            void resized() override
+            {
+                auto area = getLocalBounds();
+                ligado.setBounds (area.removeFromLeft (30));
+                remover.setBounds (area.removeFromRight (96).reduced (2));
+                nome.setBounds (area);
+            }
+        };
+
+        void adicionar (const juce::String& tipo)
+        {
+            if (auto plug = track.edit.getPluginCache().createNewPlugin (tipo, {}))
+                track.pluginList.insertPlugin (*plug, indiceAntesDoVolume (track), nullptr);
+            reconstruir();
+        }
+
+        void reconstruir()
+        {
+            linhas.clear();
+            bool viuEq = false, viuComp = false;
+            for (auto* plug : track.pluginList)
+            {
+                if (dynamic_cast<te::VolumeAndPanPlugin*> (plug) != nullptr)
+                    continue;
+                bool daTira = false;
+                if (dynamic_cast<te::EqualiserPlugin*> (plug) != nullptr && ! viuEq)
+                { viuEq = true; daTira = true; }
+                if (dynamic_cast<te::CompressorPlugin*> (plug) != nullptr && ! viuComp)
+                { viuComp = true; daTira = true; }
+                auto* linha = new Linha (plug->getName() + (daTira ? u8 (" (da tira)") : ""),
+                                         plug->isEnabled(), ! daTira);
+                linha->ligado.onClick = [plug, linha]
+                { plug->setEnabled (linha->ligado.getToggleState()); };
+                linha->remover.onClick = [this, plug]
+                {
+                    plug->deleteFromParent();
+                    reconstruir();
+                };
+                linhas.add (linha);
+                addAndMakeVisible (linha);
+            }
+            resized();
+            repaint();
+        }
+
+        te::AudioTrack& track;
+        juce::Label titulo, nota;
+        juce::OwnedArray<Linha> linhas;
+        juce::OwnedArray<juce::TextButton> botoesNovos;
+        juce::TextButton fechar;
+    };
+
+    //======================================================================
+    // Roteamento da faixa, estilo Reaper/Ardour: saída principal, sends
+    // para barramentos auxiliares (AuxSend de verdade) com nível, e
+    // retorno de barramento nesta faixa (AuxReturn) para ela virar a
+    // faixa do efeito compartilhado.
+    class JanelaRota : public juce::Component
+    {
+    public:
+        JanelaRota (te::AudioTrack& trilha, const juce::StringArray& barramentos)
+            : track (trilha), buses (barramentos)
+        {
+            titulo.setText (u8 ("Roteamento — ") + track.getName(),
+                            juce::dontSendNotification);
+            titulo.setFont (juce::FontOptions (16.0f, juce::Font::bold));
+            titulo.setColour (juce::Label::textColourId, texto);
+            addAndMakeVisible (titulo);
+            nota.setText (u8 ("Saída principal: Master. Send manda uma cópia para o "
+                              "barramento; a faixa que tiver o retorno dele recebe "
+                              "(ponha o Salão/Eco nela pelo botão FX)."),
+                          juce::dontSendNotification);
+            nota.setColour (juce::Label::textColourId, apagado);
+            nota.setFont (juce::FontOptions (11.0f));
+            addAndMakeVisible (nota);
+
+            for (int i = 0; i < buses.size(); ++i)
+            {
+                auto* linha = new LinhaBus (buses[i]);
+                auto bus = i;
+                auto* send = acharSend (bus);
+                linha->send.setToggleState (send != nullptr, juce::dontSendNotification);
+                linha->nivel.setValue (send != nullptr ? send->getGainDb() : -12.0,
+                                       juce::dontSendNotification);
+                linha->nivel.setEnabled (send != nullptr);
+                linha->retorno.setToggleState (acharRetorno (bus) != nullptr,
+                                               juce::dontSendNotification);
+                linha->send.onClick = [this, linha, bus]
+                {
+                    if (linha->send.getToggleState())
+                    {
+                        if (auto plug = track.edit.getPluginCache().createNewPlugin (
+                                te::AuxSendPlugin::xmlTypeName, {}))
+                        {
+                            track.pluginList.insertPlugin (
+                                *plug, indiceAntesDoVolume (track), nullptr);
+                            if (auto* s = dynamic_cast<te::AuxSendPlugin*> (plug.get()))
+                            {
+                                s->busNumber = bus;
+                                s->setGainDb ((float) linha->nivel.getValue());
+                            }
+                        }
+                    }
+                    else if (auto* s = acharSend (bus))
+                        s->deleteFromParent();
+                    linha->nivel.setEnabled (linha->send.getToggleState());
+                };
+                linha->nivel.onValueChange = [this, linha, bus]
+                {
+                    if (auto* s = acharSend (bus))
+                        s->setGainDb ((float) linha->nivel.getValue());
+                };
+                linha->retorno.onClick = [this, linha, bus]
+                {
+                    if (linha->retorno.getToggleState())
+                    {
+                        if (auto plug = track.edit.getPluginCache().createNewPlugin (
+                                te::AuxReturnPlugin::xmlTypeName, {}))
+                        {
+                            track.pluginList.insertPlugin (*plug, 0, nullptr);
+                            if (auto* r = dynamic_cast<te::AuxReturnPlugin*> (plug.get()))
+                                r->busNumber = bus;
+                        }
+                    }
+                    else if (auto* r = acharRetorno (bus))
+                        r->deleteFromParent();
+                };
+                linhas.add (linha);
+                addAndMakeVisible (linha);
+            }
+
+            fechar.setButtonText ("Fechar");
+            estiloBotao (fechar, true);
+            fechar.onClick = [this]
+            {
+                if (auto* dw = findParentComponentOfClass<juce::DialogWindow>())
+                    dw->exitModalState (0);
+            };
+            addAndMakeVisible (fechar);
+            setSize (520, 360);
+        }
+
+        void paint (juce::Graphics& g) override { g.fillAll (ferro); }
+
+        void resized() override
+        {
+            auto area = getLocalBounds().reduced (12);
+            titulo.setBounds (area.removeFromTop (26));
+            nota.setBounds (area.removeFromTop (44));
+            auto cab = area.removeFromTop (20);
+            cab.removeFromLeft (150);
+            auto fonte = juce::FontOptions (10.0f, juce::Font::bold);
+            (void) fonte;
+            for (auto* linha : linhas)
+                linha->setBounds (area.removeFromTop (40).reduced (0, 3));
+            fechar.setBounds (area.removeFromBottom (36)
+                                   .removeFromRight (110).reduced (2));
+        }
+
+    private:
+        struct LinhaBus : public juce::Component
+        {
+            juce::Label nome;
+            juce::ToggleButton send, retorno;
+            juce::Slider nivel;
+            explicit LinhaBus (const juce::String& n)
+            {
+                nome.setText (n, juce::dontSendNotification);
+                nome.setFont (juce::FontOptions (13.0f, juce::Font::bold));
+                nome.setColour (juce::Label::textColourId, brasaClara);
+                addAndMakeVisible (nome);
+                send.setButtonText ("Send");
+                retorno.setButtonText ("Retorno aqui");
+                addAndMakeVisible (send);
+                addAndMakeVisible (retorno);
+                nivel.setSliderStyle (juce::Slider::LinearHorizontal);
+                nivel.setRange (-40.0, 6.0, 0.5);
+                nivel.setTextBoxStyle (juce::Slider::TextBoxRight, false, 56, 20);
+                nivel.setTextValueSuffix (" dB");
+                addAndMakeVisible (nivel);
+            }
+            void resized() override
+            {
+                auto area = getLocalBounds();
+                nome.setBounds (area.removeFromLeft (110));
+                send.setBounds (area.removeFromLeft (70));
+                nivel.setBounds (area.removeFromLeft (200));
+                retorno.setBounds (area);
+            }
+        };
+
+        te::AuxSendPlugin* acharSend (int bus)
+        {
+            for (auto* plug : track.pluginList)
+                if (auto* s = dynamic_cast<te::AuxSendPlugin*> (plug))
+                    if (s->getBusNumber() == bus)
+                        return s;
+            return nullptr;
+        }
+
+        te::AuxReturnPlugin* acharRetorno (int bus)
+        {
+            for (auto* plug : track.pluginList)
+                if (auto* r = dynamic_cast<te::AuxReturnPlugin*> (plug))
+                    if (r->busNumber.get() == bus)
+                        return r;
+            return nullptr;
+        }
+
+        te::AudioTrack& track;
+        juce::StringArray buses;
+        juce::Label titulo, nota;
+        juce::OwnedArray<LinhaBus> linhas;
+        juce::TextButton fechar;
+    };
+
+    //======================================================================
+    // Divisor arrastável entre a visão de trilhas e o mixer.
+    class Divisor : public juce::Component
+    {
+    public:
+        std::function<void (int)> aoArrastar;
+        Divisor() { setMouseCursor (juce::MouseCursor::UpDownResizeCursor); }
+        void paint (juce::Graphics& g) override
+        {
+            g.fillAll (juce::Colour (0xff232833));
+            g.setColour (apagado);
+            auto centro = getLocalBounds().getCentre();
+            for (int i = -1; i <= 1; ++i)
+                g.fillEllipse ((float) (centro.x + i * 14) - 2.0f,
+                               (float) centro.y - 2.0f, 4.0f, 4.0f);
+        }
+        void mouseDown (const juce::MouseEvent& e) override { yInicial = e.getScreenY(); }
+        void mouseDrag (const juce::MouseEvent& e) override
+        {
+            if (aoArrastar != nullptr)
+                aoArrastar (e.getScreenY() - yInicial);
+            yInicial = e.getScreenY();
+        }
+    private:
+        int yInicial = 0;
+    };
+
     class TelaTrabalho : public juce::Component,
                          public juce::MenuBarModel,
                          private juce::Timer
@@ -1241,6 +1634,24 @@ namespace
                 addAndMakeVisible (*b);
             }
             menuArquivo.onClick = [this] { mostrarMenuArquivo(); };
+            ocultarMixer.setButtonText (u8 ("Ocultar mixer"));
+            compactas.setButtonText (u8 ("Tiras compactas"));
+            compactas.setClickingTogglesState (true);
+            for (auto* b : { &ocultarMixer, &compactas })
+            {
+                estiloBotao (*b);
+                addAndMakeVisible (*b);
+            }
+            ocultarMixer.onClick = [this] { alternarMixer(); };
+            compactas.onClick = [this] { alternarCompactas (compactas.getToggleState()); };
+            divisor.aoArrastar = [this] (int deltaY)
+            {
+                // Arrastar para cima aumenta as trilhas e encolhe o mixer.
+                fracaoMesa = juce::jlimit (0.22f, 0.78f,
+                    fracaoMesa - (float) deltaY / (float) juce::jmax (200, getHeight()));
+                resized();
+            };
+            addAndMakeVisible (divisor);
             configAudio.onClick = [this] { mostrarConfiguracoes(); };
             dispositivo.setColour (juce::Label::textColourId, apagado);
             dispositivo.setFont (juce::FontOptions (11.0f));
@@ -1301,8 +1712,9 @@ namespace
                                   ! cabecalhos.isEmpty());
                     break;
                 case 2:
-                    menu.addItem (21, "Mixer", true, mostrarMixer);
+                    menu.addItem (21, "Mixer (Ctrl+M)", true, mostrarMixer);
                     menu.addItem (22, "Linha do tempo", true, mostrarTimeline);
+                    menu.addItem (24, "Tiras compactas (Ctrl+K)", true, tirasCompactas);
                     menu.addSeparator();
                     menu.addItem (23, "Tela inicial");
                     break;
@@ -1340,9 +1752,10 @@ namespace
                         removerTrilha (&cabecalhos.getLast()->getTrilha());
                     break;
                 case 21:
-                    mostrarMixer = ! mostrarMixer;
-                    menuItemsChanged();
-                    resized();
+                    alternarMixer();
+                    break;
+                case 24:
+                    alternarCompactas (! tirasCompactas);
                     break;
                 case 22:
                     mostrarTimeline = ! mostrarTimeline;
@@ -1420,6 +1833,16 @@ namespace
                 remontarTudo();
                 return true;
             }
+            if (ctrl && (tecla.getKeyCode() == 'M' || tecla.getKeyCode() == 'm'))
+            {
+                alternarMixer();
+                return true;
+            }
+            if (ctrl && (tecla.getKeyCode() == 'K' || tecla.getKeyCode() == 'k'))
+            {
+                alternarCompactas (! tirasCompactas);
+                return true;
+            }
             if (tecla == juce::KeyPress::spaceKey)
             {
                 auto& t = edit->getTransport();
@@ -1460,6 +1883,8 @@ namespace
                 b->setBounds (secoes.removeFromLeft (104).reduced (2));
             desfazer.setBounds (secoes.removeFromRight (96).reduced (2));
             refazer.setBounds  (secoes.removeFromRight (96).reduced (2));
+            compactas.setBounds (secoes.removeFromRight (140).reduced (2));
+            ocultarMixer.setBounds (secoes.removeFromRight (130).reduced (2));
 
             auto rodape = area.removeFromBottom (38);
             adicionar.setBounds (rodape.removeFromLeft (170).reduced (3));
@@ -1468,16 +1893,20 @@ namespace
             dispositivo.setBounds (rodape.removeFromRight (360).reduced (3));
             estado.setBounds (rodape);
 
-            // Mixer embaixo com altura de mesa de verdade; timeline rola.
-            // Exibir pode ocultar mixer e/ou linha do tempo.
+            // Mixer embaixo, trilhas em cima, divisor arrastável entre
+            // os dois; Exibir/botão pode ocultar mixer e/ou timeline.
             trilhasViewport.setVisible (mostrarTimeline);
             mesaViewport.setVisible (mostrarMixer);
+            divisor.setVisible (mostrarMixer && mostrarTimeline);
             if (master != nullptr)
                 master->setVisible (mostrarMixer);
             auto alturaMesa = ! mostrarMixer ? 0
                 : ! mostrarTimeline ? area.getHeight()
-                : juce::jlimit (470, 560, area.getHeight() * 58 / 100);
+                : juce::jlimit (220, juce::jmax (220, area.getHeight() - 170),
+                                (int) ((float) area.getHeight() * fracaoMesa));
             auto mesaArea = area.removeFromBottom (alturaMesa);
+            if (mostrarMixer && mostrarTimeline)
+                divisor.setBounds (area.removeFromBottom (9));
             auto trilhasArea = area;
 
             trilhasViewport.setBounds (trilhasArea);
@@ -1500,12 +1929,12 @@ namespace
                 master->setBounds (masterArea.reduced (3));
             mesaViewport.setBounds (mesaArea);
             auto larguraConteudo = juce::jmax (mesaArea.getWidth(),
-                (int) tiras.size() * (TiraCanal::larguraIdeal + 6));
+                (int) tiras.size() * (TiraCanal::larguraIdeal + 4));
             mesaConteudo.setSize (larguraConteudo, mesaArea.getHeight());
             auto conteudo = mesaConteudo.getLocalBounds();
             for (auto* tira : tiras)
-                tira->setBounds (conteudo.removeFromLeft (TiraCanal::larguraIdeal + 6)
-                                     .reduced (3));
+                tira->setBounds (conteudo.removeFromLeft (TiraCanal::larguraIdeal + 4)
+                                     .reduced (2, 3));
         }
 
     private:
@@ -1648,8 +2077,65 @@ namespace
             }
         }
 
+        juce::StringArray nomesBarramentos()
+        {
+            return { u8 ("Salão"), u8 ("Eco"), u8 ("Fone"), u8 ("Aux 4") };
+        }
+
+        void alternarMixer()
+        {
+            mostrarMixer = ! mostrarMixer;
+            ocultarMixer.setButtonText (mostrarMixer ? u8 ("Ocultar mixer")
+                                                     : u8 ("Mostrar mixer"));
+            menuItemsChanged();
+            resized();
+            dizer (mostrarMixer ? u8 ("Mixer visível.")
+                                : u8 ("Mixer oculto: trilhas com a tela toda (Ctrl+M volta)."));
+        }
+
+        void alternarCompactas (bool compactar)
+        {
+            tirasCompactas = compactar;
+            compactas.setToggleState (compactar, juce::dontSendNotification);
+            for (auto* tira : tiras)
+                tira->setCompacta (compactar);
+            menuItemsChanged();
+            dizer (compactar ? u8 ("Tiras compactas: só nome, M/S, fader e medidor.")
+                             : u8 ("Tiras completas, com os knobs."));
+        }
+
+        void mostrarFX (te::AudioTrack& trilha)
+        {
+            auto* janela = new JanelaFX (trilha);
+            janela->aoFechar = [this] { remontarTudo(); };
+            juce::DialogWindow::LaunchOptions opcoes;
+            opcoes.content.setOwned (janela);
+            opcoes.dialogTitle = u8 ("FX da faixa");
+            opcoes.dialogBackgroundColour = ferro;
+            opcoes.escapeKeyTriggersCloseButton = true;
+            opcoes.useNativeTitleBar = true;
+            opcoes.resizable = false;
+            opcoes.launchAsync();
+        }
+
+        void mostrarRota (te::AudioTrack& trilha)
+        {
+            auto* janela = new JanelaRota (trilha, nomesBarramentos());
+            juce::DialogWindow::LaunchOptions opcoes;
+            opcoes.content.setOwned (janela);
+            opcoes.dialogTitle = u8 ("Roteamento da faixa");
+            opcoes.dialogBackgroundColour = ferro;
+            opcoes.escapeKeyTriggersCloseButton = true;
+            opcoes.useNativeTitleBar = true;
+            opcoes.resizable = false;
+            opcoes.launchAsync();
+        }
+
         void remontarTudo()
         {
+            auto barramentos = nomesBarramentos();
+            for (int i = 0; i < barramentos.size(); ++i)
+                edit->setAuxBusName (i, barramentos[i]);
             cabecalhos.clear();
             tiras.clear();
             master.reset();
@@ -1677,6 +2163,10 @@ namespace
                 { return armarTrilha (cabecalho->getTrilha(), armar, indice); };
                 cabecalho->aoRemover = [this, cabecalho]
                 { removerTrilha (&cabecalho->getTrilha()); };
+                cabecalho->aoFX = [this, cabecalho]
+                { mostrarFX (cabecalho->getTrilha()); };
+                cabecalho->aoRota = [this, cabecalho]
+                { mostrarRota (cabecalho->getTrilha()); };
                 cabecalho->aoCarregarClipe = [this] (const juce::String& nome)
                 {
                     dizer (u8 ("Clipe carregado: ") + nome);
@@ -1686,6 +2176,8 @@ namespace
                 trilhasConteudo.addAndMakeVisible (cabecalho);
 
                 auto* tira = new TiraCanal (*trilhas[i], i + 1);
+                tira->aoRota = [this, tira] { mostrarRota (tira->getTrilha()); };
+                tira->setCompacta (tirasCompactas);
                 tiras.add (tira);
                 mesaConteudo.addAndMakeVisible (tira);
             }
@@ -1972,7 +2464,10 @@ namespace
         juce::Label titulo, posicao, estado, bpm, bpmRotulo;
         juce::TextButton inicio, play, pausa, parar, gravar, loop, metronomo;
         juce::TextButton adicionar, salvar, abrir, desfazer, refazer;
-        juce::TextButton menuArquivo, configAudio;
+        juce::TextButton menuArquivo, configAudio, ocultarMixer, compactas;
+        Divisor divisor;
+        float fracaoMesa = 0.52f;
+        bool tirasCompactas = false;
         juce::MenuBarComponent barraMenus;
         bool mostrarMixer = true;
         bool mostrarTimeline = true;
