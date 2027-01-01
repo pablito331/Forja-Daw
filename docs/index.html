@@ -109,6 +109,77 @@
   </div>
 </section>
 
+
+<section>
+  <div class="wrap">
+    <h2>Uma prévia para mexer</h2>
+    <p class="sub">Ainda é desenho, mas já dá para sentir: arrasta os faders,
+      gira os knobs, troca de seção e abre o EQ gráfico no botãozinho.</p>
+    <div id="previa"></div>
+  </div>
+</section>
+<script>
+(function(){
+  var canais=["Bumbo","Caixa","Chimbal","Tom","Floor","Crash","Condução","Pad"];
+  var secoes=["Intro","Verso","Pré-refrão","Refrão","Ponte","Final"];
+  var estado={}, sel="Caixa";
+  var html='<div style="background:#13161c;border:1px solid #303743;border-radius:16px;padding:16px">'
+    +'<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px">'
+    +'<strong style="letter-spacing:.12em">FORJA <span style="color:#ff7a18">DAW</span></strong>'
+    +'<button id="pv-play" style="background:#ff7a18;border:0;border-radius:999px;padding:8px 18px;font-weight:800;cursor:pointer;color:#1a1005">▶ Tocar</button></div>'
+    +'<div id="pv-secoes" style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:12px"></div>'
+    +'<div id="pv-mesa" style="display:flex;gap:8px;overflow-x:auto;padding-bottom:6px"></div>'
+    +'<div id="pv-graf" style="display:none;margin-top:12px;background:#0d0f13;border:1px solid #303743;border-radius:10px;padding:10px">'
+    +'<svg viewBox="0 0 320 90" width="100%"><path id="pv-curva" fill="none" stroke="#ff7a18" stroke-width="3"/><line x1="0" y1="45" x2="320" y2="45" stroke="#303743"/></svg>'
+    +'<div style="font-size:12px;color:#9aa3ae;text-align:center">EQ gráfico — mexe nos knobs e vê a curva</div></div>'
+    +'<div id="pv-leitura" style="font-size:13px;color:#ffb05a;min-height:18px;margin-top:10px;text-align:center">Arrasta os faders, gira os knobs, troca de seção</div></div>';
+  document.getElementById('previa').innerHTML=html;
+  var mesa=document.getElementById('pv-mesa'), leit=document.getElementById('pv-leitura');
+  function curva(){var e=estado[sel]||{ag:0,me:0,gr:0};function y(v){return 45-v*3}
+    document.getElementById('pv-curva').setAttribute('d','M0 '+y(e.gr)+' C 70 '+y(e.gr)+', 110 '+y(e.me)+', 160 '+y(e.me)+' S 260 '+y(e.ag)+', 320 '+y(e.ag));}
+  canais.forEach(function(nome,i){estado[nome]={ag:0,me:0,gr:0};
+    var c=document.createElement('div');
+    c.style.cssText='min-width:92px;background:#191d24;border:1px solid #303743;border-radius:10px;padding:10px;text-align:center';
+    var knobs=[['AGUDO','#2f6fb4','ag'],['MÉDIO','#2f6fb4','me'],['GRAVE','#2f6fb4','gr'],['COMP','#e85d04','comp'],['PAN','#7c8794','pan']]
+      .map(function(k){return '<div class="pv-knob" data-c="'+nome+'" data-k="'+k[2]+'" style="width:36px;height:36px;border-radius:50%;margin:2px auto;cursor:grab;position:relative;background:radial-gradient(circle at 35% 30%,#ffffff55,'+k[1]+');border:2px solid rgba(0,0,0,.45)"><span style="position:absolute;left:50%;top:2px;width:3px;height:11px;background:#fff;border-radius:2px;transform:translateX(-50%)"></span></div><div style="font-size:9px;color:#9aa3ae;letter-spacing:.08em;margin-bottom:6px">'+k[0]+'</div>'}).join('');
+    c.innerHTML='<div style="background:#f3e9d2;color:#3a3226;border-radius:3px;font-size:11px;font-weight:700;padding:2px 4px;transform:rotate(-1.5deg);margin-bottom:10px">'+nome+'</div>'
+      +knobs
+      +'<button class="pv-eq" data-eq="'+nome+'" style="background:#20252d;border:1px solid #3b4451;color:#ffb05a;border-radius:6px;font-size:10px;padding:3px 8px;cursor:pointer;margin:4px 0">EQ ∿</button><br>'
+      +'<input type="range" min="0" max="100" value="'+(55+((i*13)%35))+'" data-vol="'+nome+'" style="writing-mode:vertical-lr;direction:rtl;height:90px;accent-color:#ff7a18">'
+      +'<div style="display:flex;gap:4px;justify-content:center;margin-top:4px"><button class="pv-ms" style="background:#0d0f13;border:1px solid #303743;color:#9aa3ae;border-radius:4px;font-size:10px;padding:2px 7px;cursor:pointer">M</button><button class="pv-ms" style="background:#0d0f13;border:1px solid #303743;color:#9aa3ae;border-radius:4px;font-size:10px;padding:2px 7px;cursor:pointer">S</button></div>';
+    mesa.appendChild(c);});
+  document.querySelectorAll('.pv-knob').forEach(function(k){var y0,v0;
+    k.addEventListener('pointerdown',function(e){y0=e.clientY;v0=estado[k.dataset.c][k.dataset.k]||0;k.setPointerCapture(e.pointerId)});
+    k.addEventListener('pointermove',function(e){if(y0===undefined)return;
+      var v=Math.max(-12,Math.min(12,v0+(y0-e.clientY)/4));
+      estado[k.dataset.c][k.dataset.k]=v;k.style.transform='rotate('+(v*11)+'deg)';sel=k.dataset.c;curva();
+      leit.textContent=k.dataset.c+' · '+(v>=0?'+':'')+v.toFixed(1)+' dB';});
+    k.addEventListener('pointerup',function(){y0=undefined});});
+  document.querySelectorAll('[data-vol]').forEach(function(f){
+    f.addEventListener('input',function(){leit.textContent=f.dataset.vol+' · volume '+f.value+'%'});});
+  document.querySelectorAll('.pv-eq').forEach(function(b){
+    b.addEventListener('click',function(){sel=b.dataset.eq;
+      var g=document.getElementById('pv-graf');
+      g.style.display=g.style.display==='none'?'block':'none';curva();
+      leit.textContent='EQ gráfico de '+sel;});});
+  document.querySelectorAll('.pv-ms').forEach(function(b){
+    b.addEventListener('click',function(){
+      var on=b.style.background!=='rgb(255, 176, 90)';
+      b.style.background=on?'#ffb05a':'#0d0f13';b.style.color=on?'#1a1005':'#9aa3ae';});});
+  var secEl=document.getElementById('pv-secoes');
+  secoes.forEach(function(s,i){var b=document.createElement('button');b.textContent=s;
+    b.style.cssText='border:1px solid #303743;background:'+(i===1?'#ff7a18':'#191d24')+';color:'+(i===1?'#1a1005':'#9aa3ae')+';border-radius:8px;padding:6px 12px;cursor:pointer;font-size:13px'+(i===1?';font-weight:700':'');
+    b.onclick=function(){secEl.querySelectorAll('button').forEach(function(x){x.style.background='#191d24';x.style.color='#9aa3ae';x.style.fontWeight='400'});
+      b.style.background='#ff7a18';b.style.color='#1a1005';b.style.fontWeight='700';
+      leit.textContent='Seção: '+s+' — a letra troca junto no Holyrics';};
+    secEl.appendChild(b);});
+  var tocando=false,play=document.getElementById('pv-play');
+  play.onclick=function(){tocando=!tocando;play.textContent=tocando?'⏸ Pausar':'▶ Tocar';
+    leit.textContent=tocando?'Tocando a multitrack… o refrão repete no compasso':'Pausado';};
+  curva();
+})();
+</script>
+
 <section>
   <div class="wrap">
     <div class="mesa">
