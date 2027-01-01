@@ -120,7 +120,7 @@
 </section>
 <script>
 (function(){
-  var canais=["Bumbo","Caixa","Chimbal","Tom","Floor","Crash","Condução","Pad"];
+  var canais=["Bumbo","Caixa","Chimbal","Tom agudo","Tom médio","Floor","Crash 1","Condução"];
   var secoes=["Intro","Verso","Pré-refrão","Refrão","Ponte","Final"];
   var estado={}, sel="Caixa";
   var html='<div style="background:#13161c;border:1px solid #303743;border-radius:16px;padding:16px">'
@@ -140,9 +140,9 @@
   canais.forEach(function(nome,i){estado[nome]={ag:0,me:0,gr:0};
     var c=document.createElement('div');
     c.style.cssText='min-width:92px;background:#191d24;border:1px solid #303743;border-radius:10px;padding:10px;text-align:center';
-    var knobs=[['AGUDO','#2f6fb4','ag'],['MÉDIO','#2f6fb4','me'],['GRAVE','#2f6fb4','gr'],['COMP','#e85d04','comp'],['PAN','#7c8794','pan']]
+    var knobs=[['GANHO','#2f6fb4','ganho'],['CORTE GRAVE','#d99a1f','corte'],['AGUDO','#2f6fb4','ag'],['MÉDIO','#2f6fb4','me'],['GRAVE','#2f6fb4','gr'],['COMP LIMIAR','#e85d04','limiar'],['COMP RAZÃO','#e85d04','razao'],['ENVIO 1','#c62f1d','e1'],['ENVIO 2','#c62f1d','e2'],['PAN','#7c8794','pan']]
       .map(function(k){return '<div class="pv-knob" data-c="'+nome+'" data-k="'+k[2]+'" style="width:36px;height:36px;border-radius:50%;margin:2px auto;cursor:grab;position:relative;background:radial-gradient(circle at 35% 30%,#ffffff55,'+k[1]+');border:2px solid rgba(0,0,0,.45)"><span style="position:absolute;left:50%;top:2px;width:3px;height:11px;background:#fff;border-radius:2px;transform:translateX(-50%)"></span></div><div style="font-size:9px;color:#9aa3ae;letter-spacing:.08em;margin-bottom:6px">'+k[0]+'</div>'}).join('');
-    c.innerHTML='<div style="background:#f3e9d2;color:#3a3226;border-radius:3px;font-size:11px;font-weight:700;padding:2px 4px;transform:rotate(-1.5deg);margin-bottom:10px">'+nome+'</div>'
+    c.innerHTML='<div style="font-size:9px;color:#ffb05a;letter-spacing:.1em;font-weight:700;margin-bottom:6px">CANAL '+(i+1)+'</div><div style="background:#f3e9d2;color:#3a3226;border-radius:3px;font-size:11px;font-weight:700;padding:2px 4px;transform:rotate(-1.5deg);margin-bottom:10px">'+nome+'</div>'
       +knobs
       +'<button class="pv-eq" data-eq="'+nome+'" style="background:#20252d;border:1px solid #3b4451;color:#ffb05a;border-radius:6px;font-size:10px;padding:3px 8px;cursor:pointer;margin:4px 0">EQ ∿</button><br>'
       +'<input type="range" min="0" max="100" value="'+(55+((i*13)%35))+'" data-vol="'+nome+'" style="writing-mode:vertical-lr;direction:rtl;height:90px;accent-color:#ff7a18">'
