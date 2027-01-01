@@ -39,6 +39,10 @@ if (NOT juce_POPULATED)
     FetchContent_Populate(juce)
 endif()
 add_subdirectory(${juce_SOURCE_DIR} ${CMAKE_BINARY_DIR}/juce)
+# Plugins Airwindows internos (MIT, Chris Johnson): saturação Drive e
+# cortes HP/LP da tira/EQ. Precisa valer para a biblioteca do motor e
+# para o app, por isso a definição é global antes dos módulos.
+add_compile_definitions(TRACKTION_AIR_WINDOWS=1)
 add_subdirectory(${tracktion_engine_SOURCE_DIR}/modules
                  ${CMAKE_BINARY_DIR}/tracktion_modules)
 
