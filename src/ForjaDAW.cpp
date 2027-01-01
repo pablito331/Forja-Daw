@@ -33,6 +33,19 @@ namespace
 
     juce::String u8 (const char* s) { return juce::String::fromUTF8 (s); }
 
+    // O UIBehaviour padrão do Tracktion não executa tarefas com barra de
+    // progresso (é só um jassertfalse): sem isto, o Renderer monta a
+    // tarefa de exportação e ela nunca roda. O nosso roda o job até o fim
+    // na thread que chamou (a exportação já roda fora da thread da tela).
+    struct ComportamentoUI : public te::UIBehaviour
+    {
+        void runTaskWithProgressBar (te::ThreadPoolJobWithProgress& tarefa) override
+        {
+            while (tarefa.runJob() == juce::ThreadPoolJob::jobNeedsRunningAgain)
+            {}
+        }
+    };
+
     void estiloBotao (juce::TextButton& b, bool destaque = false)
     {
         b.setColour (juce::TextButton::buttonColourId,
@@ -1610,8 +1623,8 @@ namespace
             for (auto* b : botoesNovos)
                 b->setBounds (novosArea.removeFromLeft (novosArea.getWidth()
                                   / juce::jmax (1, botoesNovos.size())).reduced (2));
-            for (auto& linha : linhas)
-                linha->setBounds (area.removeFromTop (34).reduced (0, 2));
+            for (auto& itemFx : linhas)
+                itemFx->setBounds (area.removeFromTop (34).reduced (0, 2));
         }
 
     private:
@@ -1661,17 +1674,17 @@ namespace
                 { viuEq = true; daTira = true; }
                 if (dynamic_cast<te::CompressorPlugin*> (plug) != nullptr && ! viuComp)
                 { viuComp = true; daTira = true; }
-                auto* linha = new Linha (plug->getName() + (daTira ? u8 (" (da tira)") : ""),
+                auto* itemFx = new Linha (plug->getName() + (daTira ? u8 (" (da tira)") : ""),
                                          plug->isEnabled(), ! daTira);
-                linha->ligado.onClick = [plug, linha]
-                { plug->setEnabled (linha->ligado.getToggleState()); };
-                linha->remover.onClick = [this, plug]
+                itemFx->ligado.onClick = [plug, itemFx]
+                { plug->setEnabled (itemFx->ligado.getToggleState()); };
+                itemFx->remover.onClick = [this, plug]
                 {
                     plug->deleteFromParent();
                     reconstruir();
                 };
-                linhas.add (linha);
-                addAndMakeVisible (linha);
+                linhas.add (itemFx);
+                addAndMakeVisible (itemFx);
             }
             resized();
             repaint();
@@ -1710,18 +1723,18 @@ namespace
 
             for (int i = 0; i < buses.size(); ++i)
             {
-                auto* linha = new LinhaBus (buses[i]);
+                auto* itemBus = new LinhaBus (buses[i]);
                 auto bus = i;
                 auto* send = acharSend (bus);
-                linha->send.setToggleState (send != nullptr, juce::dontSendNotification);
-                linha->nivel.setValue (send != nullptr ? send->getGainDb() : -12.0,
+                itemBus->send.setToggleState (send != nullptr, juce::dontSendNotification);
+                itemBus->nivel.setValue (send != nullptr ? send->getGainDb() : -12.0,
                                        juce::dontSendNotification);
-                linha->nivel.setEnabled (send != nullptr);
-                linha->retorno.setToggleState (acharRetorno (bus) != nullptr,
+                itemBus->nivel.setEnabled (send != nullptr);
+                itemBus->retorno.setToggleState (acharRetorno (bus) != nullptr,
                                                juce::dontSendNotification);
-                linha->send.onClick = [this, linha, bus]
+                itemBus->send.onClick = [this, itemBus, bus]
                 {
-                    if (linha->send.getToggleState())
+                    if (itemBus->send.getToggleState())
                     {
                         if (auto plug = track.edit.getPluginCache().createNewPlugin (
                                 te::AuxSendPlugin::xmlTypeName, {}))
@@ -1731,22 +1744,22 @@ namespace
                             if (auto* s = dynamic_cast<te::AuxSendPlugin*> (plug.get()))
                             {
                                 s->busNumber = bus;
-                                s->setGainDb ((float) linha->nivel.getValue());
+                                s->setGainDb ((float) itemBus->nivel.getValue());
                             }
                         }
                     }
                     else if (auto* s = acharSend (bus))
                         s->deleteFromParent();
-                    linha->nivel.setEnabled (linha->send.getToggleState());
+                    itemBus->nivel.setEnabled (itemBus->send.getToggleState());
                 };
-                linha->nivel.onValueChange = [this, linha, bus]
+                itemBus->nivel.onValueChange = [this, itemBus, bus]
                 {
                     if (auto* s = acharSend (bus))
-                        s->setGainDb ((float) linha->nivel.getValue());
+                        s->setGainDb ((float) itemBus->nivel.getValue());
                 };
-                linha->retorno.onClick = [this, linha, bus]
+                itemBus->retorno.onClick = [this, itemBus, bus]
                 {
-                    if (linha->retorno.getToggleState())
+                    if (itemBus->retorno.getToggleState())
                     {
                         if (auto plug = track.edit.getPluginCache().createNewPlugin (
                                 te::AuxReturnPlugin::xmlTypeName, {}))
@@ -1759,8 +1772,8 @@ namespace
                     else if (auto* r = acharRetorno (bus))
                         r->deleteFromParent();
                 };
-                linhas.add (linha);
-                addAndMakeVisible (linha);
+                linhas.add (itemBus);
+                addAndMakeVisible (itemBus);
             }
 
             fechar.setButtonText ("Fechar");
@@ -1785,8 +1798,8 @@ namespace
             cab.removeFromLeft (150);
             auto fonte = juce::FontOptions (10.0f, juce::Font::bold);
             (void) fonte;
-            for (auto* linha : linhas)
-                linha->setBounds (area.removeFromTop (40).reduced (0, 3));
+            for (auto* itemBus : linhas)
+                itemBus->setBounds (area.removeFromTop (40).reduced (0, 3));
             fechar.setBounds (area.removeFromBottom (36)
                                    .removeFromRight (110).reduced (2));
         }
@@ -2426,6 +2439,10 @@ namespace
                 }
             }
             remontarTudo();
+            // Conferência da exportação (FORJA_DEMO_EXPORT=/caminho.wav):
+            // renderiza a demonstração direto para o arquivo indicado.
+            if (auto* destino = std::getenv ("FORJA_DEMO_EXPORT"))
+                exportarPara (juce::File (juce::String::fromUTF8 (destino)), false);
             // Conferência visual do conceito: mixer compacto horizontal
             // com o loop aceso, só no modo demonstração.
             if (std::getenv ("FORJA_DEMO_HORIZONTAL") != nullptr)
@@ -3263,6 +3280,36 @@ namespace
                 });
         }
 
+        void exportarPara (juce::File arquivo, bool midi)
+        {
+            dizer (u8 ("Exportando…"));
+            te::Renderer::Parameters params (*edit);
+            params.tracksToDo = te::toBitSet (te::getAllTracks (*edit));
+            params.destFile = arquivo;
+            params.createMidiFile = midi;
+            params.audioFormat = midi ? nullptr : &formatoWav;
+            params.bitDepth = 24;
+            auto duracao = edit->getLength().inSeconds();
+            params.time = tracktion::TimeRange (
+                tracktion::TimePosition::fromSeconds (0.0),
+                tracktion::TimePosition::fromSeconds (juce::jmax (1.0, duracao)));
+            params.useMasterPlugins = true;
+            auto* edicao = edit.get();
+            juce::Thread::launch ([this, params, arquivo, edicao]
+            {
+                auto resultado = te::Renderer::renderToFile (
+                    u8 ("Exportar da Forja DAW"), params);
+                juce::MessageManager::callAsync ([this, resultado, arquivo, edicao]
+                {
+                    if (edit.get() != edicao)
+                        return;
+                    dizer (resultado.existsAsFile()
+                               ? u8 ("Exportado: ") + arquivo.getFileName()
+                               : u8 ("A exportação falhou."));
+                });
+            });
+        }
+
         void exportar (bool midi)
         {
             if (te::getAudioTracks (*edit).isEmpty())
@@ -3284,31 +3331,7 @@ namespace
                     auto extensao = midi ? "mid" : "wav";
                     if (! arquivo.hasFileExtension (extensao))
                         arquivo = arquivo.withFileExtension (extensao);
-                    dizer (u8 ("Exportando…"));
-                    te::Renderer::Parameters params (*edit);
-                    params.destFile = arquivo;
-                    params.createMidiFile = midi;
-                    params.audioFormat = midi ? nullptr : &formatoWav;
-                    params.bitDepth = 24;
-                    auto duracao = edit->getLength().inSeconds();
-                    params.time = tracktion::TimeRange (
-                        tracktion::TimePosition::fromSeconds (0.0),
-                        tracktion::TimePosition::fromSeconds (juce::jmax (1.0, duracao)));
-                    params.useMasterPlugins = true;
-                    auto* edicao = edit.get();
-                    juce::Thread::launch ([this, params, arquivo, edicao]
-                    {
-                        auto resultado = te::Renderer::renderToFile (
-                            u8 ("Exportar da Forja DAW"), params);
-                        juce::MessageManager::callAsync ([this, resultado, arquivo, edicao]
-                        {
-                            if (edit.get() != edicao)
-                                return;
-                            dizer (resultado.existsAsFile()
-                                       ? u8 ("Exportado: ") + arquivo.getFileName()
-                                       : u8 ("A exportação falhou."));
-                        });
-                    });
+                    exportarPara (arquivo, midi);
                 });
         }
 
@@ -3514,7 +3537,8 @@ namespace
         }
 
     private:
-        te::Engine engine { "Forja DAW" };
+        te::Engine engine { "Forja DAW",
+                            std::make_unique<ComportamentoUI>(), nullptr };
         TelaInicial inicial;
         std::unique_ptr<TelaTrabalho> trabalho;
     };
