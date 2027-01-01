@@ -67,3 +67,28 @@ target_link_libraries(ForjaProva PRIVATE
     juce::juce_audio_utils
     juce::juce_recommended_config_flags
     juce::juce_recommended_warning_flags)
+
+# ---------------------------------------------------------------------------
+# Forja DAW — primeira versão funcional: janela, tela inicial, transporte,
+# seções e mixer estilo mesa antiga sobre o motor Tracktion.
+# ---------------------------------------------------------------------------
+juce_add_gui_app(ForjaDAW
+    PRODUCT_NAME "Forja DAW")
+
+juce_generate_juce_header(ForjaDAW)
+
+target_sources(ForjaDAW PRIVATE
+    src/ForjaDAW.cpp)
+
+target_compile_definitions(ForjaDAW PRIVATE
+    JUCE_WEB_BROWSER=0
+    JUCE_USE_CURL=0
+    JUCE_DISPLAY_SPLASH_SCREEN=0)
+
+target_link_libraries(ForjaDAW PRIVATE
+    tracktion::tracktion_core
+    tracktion::tracktion_engine
+    tracktion::tracktion_graph
+    juce::juce_audio_utils
+    juce::juce_recommended_config_flags
+    juce::juce_recommended_warning_flags)
